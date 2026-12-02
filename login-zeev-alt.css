@@ -631,6 +631,7 @@
   height: 44px;
   background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 44 44' fill='none' stroke='%23fec53e' stroke-width='3.5' stroke-linecap='round'%3E%3Cpath d='M9 4l-3 13'/%3E%3Cpath d='M17 24l13-10'/%3E%3Cpath d='M19 36l16-2'/%3E%3C/svg%3E") center / contain no-repeat;
   pointer-events: none;
+  animation: vd-brilho .4s ease-out 1.5s both;
 }
 
 /* ---------- Computador, aba "Iniciar sessão" (anchor positioning: Chrome/Edge 125+) ---------- */
@@ -657,7 +658,7 @@
       height: 84px;
       right: calc(anchor(--vd-btn left) + 18px);
       top: calc(anchor(--vd-btn center) - 42px);
-      background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 96 40' fill='none' stroke='%23fec53e' stroke-width='3' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M4 30C30 38 60 34 86 12'/%3E%3Cpath d='M74 9h13l-4 12'/%3E%3C/svg%3E") right center / 92px no-repeat;
+      background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 96 40' fill='none' stroke='%23fec53e' stroke-width='3' stroke-linecap='round' stroke-linejoin='round'%3E%3Cstyle%3Epath%7Bstroke-dasharray:100;stroke-dashoffset:100;animation:d .6s ease-out forwards%7D%23c%7Banimation-delay:.25s%7D%23p%7Banimation-delay:.8s;animation-duration:.25s%7D%40keyframes d%7Bto%7Bstroke-dashoffset:0%7D%7D%40media (prefers-reduced-motion:reduce)%7Bpath%7Banimation:none;stroke-dashoffset:0%7D%7D%3C/style%3E%3Cpath id='c' pathLength='100' d='M4 30C30 38 60 34 86 12'/%3E%3Cpath id='p' pathLength='100' d='M74 9h13l-4 12'/%3E%3C/svg%3E") right center / 92px no-repeat;
       pointer-events: none;
     }
     body:has(#appsCardsLg.active) #vd-vh::before {
@@ -672,8 +673,14 @@
       padding: 17px 18px 0 72px;
       border: 1px solid rgba(255, 255, 255, .08);
       border-radius: 14px;
-      background: #231d40 url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 40 40' fill='none' stroke='%23fec53e' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M20 10a8.5 8.5 0 0 0-5 15.4V29h10v-3.6A8.5 8.5 0 0 0 20 10z'/%3E%3Cpath d='M16 33h8M17.5 36.5h5M20 2.5v3.5M8.5 7l2.4 2.4M31.5 7l-2.4 2.4M4 18h3.5M32.5 18H36'/%3E%3C/svg%3E") 20px center / 38px no-repeat;
-      box-shadow: 0 14px 32px rgba(0, 0, 0, .35);
+      background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 40 40' fill='none' stroke='%23fec53e' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M20 10a8.5 8.5 0 0 0-5 15.4V29h10v-3.6A8.5 8.5 0 0 0 20 10z'/%3E%3Cpath d='M16 33h8M17.5 36.5h5M20 2.5v3.5M8.5 7l2.4 2.4M31.5 7l-2.4 2.4M4 18h3.5M32.5 18H36'/%3E%3C/svg%3E") 20px center / 38px no-repeat,
+                  linear-gradient(135deg, rgba(255, 255, 255, .16), rgba(255, 255, 255, .03) 60%);
+      background-color: rgba(38, 31, 72, .68);
+      -webkit-backdrop-filter: blur(14px) saturate(150%);
+      backdrop-filter: blur(14px) saturate(150%);
+      border-color: rgba(255, 255, 255, .22);
+      box-shadow: inset 0 1px 0 rgba(255, 255, 255, .18), 0 14px 32px rgba(0, 0, 0, .35);
+      animation: vd-surge .5s cubic-bezier(.2, .8, .2, 1) 1.05s both;
       font: 500 15px/1.5 "Inter", system-ui, sans-serif;
       color: #fff;
     }
@@ -685,9 +692,14 @@
       top: 35px;
       width: 14px;
       height: 14px;
-      background: #231d40;
+      background: rgba(38, 31, 72, .68);
+      -webkit-backdrop-filter: blur(14px);
+      backdrop-filter: blur(14px);
+      border-top: 1px solid rgba(255, 255, 255, .22);
+      border-right: 1px solid rgba(255, 255, 255, .22);
       transform: rotate(45deg);
       border-radius: 2px;
+      animation: vd-surge-bico .5s cubic-bezier(.2, .8, .2, 1) 1.05s both;
     }
   }
 }
@@ -750,3 +762,11 @@
 }
 #vd-vm .vd-vf::before { content: "Fechar \2715"; }
 #vd-vm .vd-vf:hover { background: rgba(255, 255, 255, .24); }
+
+/* ---------- Animação de entrada: seta (desenhada no próprio SVG) -> balão -> traços ---------- */
+@keyframes vd-surge      { from { opacity: 0; transform: translateX(-14px); } to { opacity: 1; transform: none; } }
+@keyframes vd-surge-bico { from { opacity: 0; transform: translateX(-14px) rotate(45deg); } to { opacity: 1; transform: rotate(45deg); } }
+@keyframes vd-brilho     { from { opacity: 0; transform: scale(.6); } to { opacity: 1; transform: none; } }
+@media (prefers-reduced-motion: reduce) {
+  #vd-vh::before, #vd-vh::after, #vd-va::after { animation: none !important; }
+}
