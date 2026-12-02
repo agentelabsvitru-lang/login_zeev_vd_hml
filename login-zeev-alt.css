@@ -591,39 +591,54 @@
   }
 }
 
-/* ===================== VÍDEO NA TELA DE LOGIN (teste em homologação) =====================
-   Colar no FIM do login-zeev-alt.css do repositório de homologação.
-   Funciona com os dois modos do campo da Zeev:
-   - FUNDO:    <video id="vd-bg" ...>  (loop, sem som, atrás do login)
-   - TUTORIAL: <video class="vd-tut" ...> dentro da janela "Problemas para entrar?"
+
+/* ===================== LINK "COMO ACESSAR A ZEEV" (vídeo em aba nova) =====================
+   Colar no FIM do login-zeev-alt.css de homologação.
+   Fica logo abaixo de "Problemas para entrar?" e abre o video-login.mp4 numa aba nova,
+   no player do navegador (tela cheia, pausa e velocidade).
    ========================================================================================== */
-
-/* Fora da tela de login o vídeo de fundo nunca aparece */
-#vd-bg { display: none; }
-
-/* FUNDO: só na tela de login, só no computador */
-body:has(#mfe-zeev-login) #vd-bg {
-  display: block;
+#vd-va { display: none; }
+#vd-va::before { content: "\25B6\00A0 Como acessar a Zeev"; }
+#vd-va {
   position: fixed;
-  inset: 0;
-  width: 100vw;
-  height: 100vh;
-  object-fit: cover;
-  z-index: -1;               /* atrás do cartão de login, acima da imagem de fundo */
-  pointer-events: none;
-  filter: brightness(.55);   /* escurece para o texto continuar legível; ajuste de .4 a .8 */
+  z-index: 11;
+  font: 600 14px/17px "Inter", system-ui, sans-serif;
+  color: #4b3bd1;
+  text-decoration: none;
+  cursor: pointer;
 }
-/* No celular e para quem pede menos movimento: fica a imagem atual */
-@media (max-width: 991px), (prefers-reduced-motion: reduce) {
-  body:has(#mfe-zeev-login) #vd-bg { display: none; }
-}
+#vd-va:hover { text-decoration: underline; }
 
-/* TUTORIAL: vídeo com controles dentro da janela de ajuda */
-#vd-m .vd-tut {
-  display: block;
-  width: 100%;
-  max-height: 40vh;
-  margin: 4px 0 12px;
-  border-radius: 12px;
-  background: #000;
+/* Computador, aba "Iniciar sessão": 32px abaixo do "Problemas para entrar?", mesmo alinhamento */
+@media (min-width: 992px) {
+  body:has(#appsCardsLg.active) #vd-va {
+    display: block;
+    top: 456px;
+    right: calc(var(--vd-margem) + 68px);
+  }
+  @supports (anchor-name: --a) {
+    body:has(#appsCardsLg.active) #vd-va {
+      top: auto;
+      bottom: calc(anchor(--vd-card bottom) + 28px);   /* maior sobe, menor desce */
+      right: calc(anchor(--vd-card right) + 68px);
+    }
+  }
+}
+/* Celular: centralizado, logo abaixo do "Problemas para entrar?" */
+@media (max-width: 991px) {
+  body:has(#mfe-zeev-login) #vd-va {
+    display: block;
+    left: 0;
+    right: 0;
+    bottom: 64px;
+    text-align: center;
+    color: #fec53e;
+  }
+  @supports (anchor-name: --a) {
+    body:has(#mfe-zeev-login) #vd-va {
+      position: absolute;
+      bottom: auto;
+      top: calc(anchor(--vd-card bottom) + 52px);
+    }
+  }
 }
