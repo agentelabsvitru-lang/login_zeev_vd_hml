@@ -68,7 +68,7 @@
   left: calc(var(--vd-margem) - 2px);
   width: 200px;
   height: 42px;
-  background: url(logo-header.png) 0 0 / contain no-repeat;
+  background: url(logo-header.png?v=2) 0 0 / contain no-repeat;
 }
 
 
@@ -219,7 +219,7 @@
     left: calc(var(--vd-margem) - 2px);
     width: 700px;
     height: 342px;
-    background: url(hero.png) 0 0 / 700px 342px no-repeat;
+    background: url(hero.png?v=2) 0 0 / 700px 342px no-repeat;
     pointer-events: none;
   }
 
