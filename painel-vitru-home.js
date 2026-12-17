@@ -1,6 +1,6 @@
-// Painel Vitru na tela "Iniciar aplicativos" do Zeev (v1.0)
+// Painel Vitru na tela "Iniciar aplicativos" do Zeev (v1.1)
 // Carregar em Configurar > Personalização > Código customizado:
-// <script src="https://agentelabsvitru-lang.github.io/login_zeev_vd_hml/painel-vitru-home.js?v=4" defer></script>
+// <script src="https://agentelabsvitru-lang.github.io/login_zeev_vd_hml/painel-vitru-home.js?v=5" defer></script>
 // Não carregar junto com tela-inicial-v2.js, tela-inicial-amigavel.js ou painel-tela-inicial.js:
 // eles reescrevem a mesma tela.
 (function () {
@@ -21,7 +21,7 @@
         porPagina: 100,
         cacheMs: 2 * 60 * 1000,   // evita refazer as chamadas a cada volta para a home
         itensFila: 5,
-        larguraTotal: true        // tira o limite de largura do #crudList
+        larguraTotal: true        // libera a coluna estreita em que o Zeev centraliza a lista
     };
     var DIA = 86400000;
     var estado = { periodo: 30, app: "todos", soAtraso: false };
@@ -349,7 +349,6 @@
         var s = document.createElement("style");
         s.id = CFG.id + "-css";
         s.textContent = [
-            (CFG.larguraTotal ? "#crudList{max-width:none!important}" : ""),
             ".vh-oculto{display:none!important}",
             P + "{--vh-navy:#1d1934;--vh-roxo:#3b3480;--vh-amarelo:#fec53e;--vh-claro:#c9c6e0;--vh-cinza:#5d5878;--vh-borda:#e4e2ee;font-family:inherit;color:var(--vh-navy);margin:0 0 1.5rem;width:100%}",
             P + " *{box-sizing:border-box}",
@@ -425,6 +424,46 @@
         document.head.appendChild(s);
     }
 
+    // ---------- Largura total ----------
+    // O Zeev centraliza a lista numa coluna estreita (max-width/col do Bootstrap).
+    // Sobe a partir do painel liberando cada ancestral mais estreito que o pai,
+    // até encontrar um ancestral que divide a linha com outro elemento (ex.: menu lateral).
+
+    function ladoALado(no, pai) {
+        var r = no.getBoundingClientRect();
+        return Array.prototype.some.call(pai.children, function (s) {
+            if (s === no || !s.offsetParent) {
+                return false;
+            }
+            var q = s.getBoundingClientRect();
+            return q.width > 0 && q.height > 0 && q.top < r.bottom && q.bottom > r.top &&
+                (q.right <= r.left + 1 || q.left >= r.right - 1);
+        });
+    }
+
+    function expandirLargura() {
+        if (!CFG.larguraTotal) {
+            return;
+        }
+        var no = painel.parentElement;
+        while (no && no !== document.body && no.parentElement) {
+            var pai = no.parentElement;
+            if (pai === document.body || ladoALado(no, pai)) {
+                break;
+            }
+            var cs = getComputedStyle(pai);
+            var livre = pai.clientWidth - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight);
+            if (livre - no.getBoundingClientRect().width > 24) {
+                ["max-width:none", "width:100%", "flex:1 1 100%", "margin-left:0", "margin-right:0"].forEach(function (d) {
+                    var p = d.split(":");
+                    no.style.setProperty(p[0], p[1], "important");
+                });
+                no.setAttribute("data-vh-expandido", "");
+            }
+            no = pai;
+        }
+    }
+
     // ---------- Montagem ----------
 
     function ligarEventos() {
@@ -473,6 +512,7 @@
         painel.id = CFG.id;
         painel.innerHTML = '<div class="vh-carregando">Carregando seus indicadores…</div>';
         titulo.parentNode.insertBefore(painel, titulo.nextSibling);
+        expandirLargura();
         ligarEventos();
 
         carregar().then(function (d) {
