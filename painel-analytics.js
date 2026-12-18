@@ -1,9 +1,11 @@
-// Painel de analytics de processos no Zeev (v0.1 - teste em homologação)
+// Painel de analytics de processos no Zeev (v0.3 - teste em homologação)
 // Automação de Processos Vitru
 // Abre em qualquer tela do Zeev pelo endereço com #analytics, por exemplo:
 //   https://hmlvitru.zeev.it/my/services#analytics
+// Para abrir direto num processo, ponha o código dele depois do sinal de igual:
+//   https://hmlvitru.zeev.it/my/services#analytics=106
 // Carregar no Código customizado:
-//   <script src="https://agentelabsvitru-lang.github.io/login_zeev_vd_hml/painel-analytics.js?v=1" defer></script>
+//   <script src="https://agentelabsvitru-lang.github.io/login_zeev_vd_hml/painel-analytics.js?v=3" defer></script>
 //
 // SEGURANÇA: este arquivo é público (GitHub Pages). Nunca coloque token aqui.
 // Nesta versão de teste, a API é chamada com a sessão de quem está logado,
@@ -15,14 +17,30 @@
 
   // ======================= CONFIGURAÇÃO =======================
   var CFG = {
-    versao: "0.1-teste",
+    versao: "0.3-teste",
     gatilho: "#analytics",
-    // Processos do seletor. Preencha o flowId de cada um (Zeev > aplicativo).
+    // Processos que já aparecem no seletor. Outros podem ser abertos pelo campo "Código"
+    // ou pelo endereço #analytics=CODIGO, e ficam guardados neste navegador.
     processos: [
       { flowId: 293, nome: "Solicitação de Benefícios" }
     ],
-    // Campos do formulário que o gestor usa (nomes técnicos). Nunca CPF, dados bancários ou de saúde.
-    camposFormulario: [],
+    // Campos do formulário analisados em cada processo (nome técnico, sem o "inp", e rótulo).
+    // Só campos de categoria (tipo, assunto, benefício...). Nunca nome, CPF, e-mail, telefone,
+    // dados bancários ou de saúde. Outros processos podem ganhar campos pelo painel (Configurar campos).
+    camposPorProcesso: {
+      293: [
+        { campo: "processo", rotulo: "Tipo de solicitação" },
+        { campo: "beneficio", rotulo: "Benefício" },
+        { campo: "assuntoDaDuvida", rotulo: "Assunto da dúvida" },
+        { campo: "operadora", rotulo: "Operadora" },
+        { campo: "tipoDeInclusao", rotulo: "Tipo de inclusão" },
+        { campo: "tipoDeExclusao", rotulo: "Tipo de exclusão" },
+        { campo: "motivoDaExclusao", rotulo: "Motivo da exclusão" },
+        { campo: "tipoDeAlteracao", rotulo: "Tipo de alteração" },
+        { campo: "prioridade", rotulo: "Prioridade" },
+        { campo: "filial", rotulo: "Filial" }
+      ]
+    },
     // Etapas que não entram em "Carga por analista" (ex.: a abertura feita pelo solicitante).
     etapasForaDaCarga: ["Solicitação"],
     // Nomes dos parâmetros do relatório. Se der erro 400, confira no Manual Zeev e ajuste aqui.
@@ -58,10 +76,11 @@
     tNome: ["task.name", "taskName", "name"],
     tInicio: ["startDateTime", "createdDateTime", "startDate"],
     tFim: ["endDateTime", "finishedDateTime", "endDate", "conclusionDateTime"],
-    tPrazo: ["expirationDateTime", "deadlineDateTime", "deadline", "dueDate"],
+    tPrazo: ["expectedEndDateTime", "expirationDateTime", "deadlineDateTime", "deadline"],
     tExecutor: ["executor.name", "executorName", "finishedBy.name", "executor"],
     tResponsaveis: ["assignees", "pendingAssignees"],
-    tAtrasada: ["late", "isLate"]
+    tNoPrazo: ["onTime"],
+    simulacao: ["simulation"]
   };
 
   // ======================= UTILITÁRIOS =======================
@@ -103,6 +122,8 @@
     proc: 0,
     periodo: 30,
     etapaSel: null,
+    campoAba: null,
+    filtro: null,
     carregando: false,
     erro: "",
     aviso: "",
@@ -113,6 +134,36 @@
     diag: null
   };
   var raiz = null;
+  var CHAVE = "vitru-analytics:processos";
+
+  // Lista do seletor = processos fixos da configuração + os abertos pelo código neste navegador.
+  function salvos() { try { return JSON.parse(localStorage.getItem(CHAVE) || "[]"); } catch (e) { return []; } }
+  function guardar(l) { try { localStorage.setItem(CHAVE, JSON.stringify(l)); } catch (e) {} }
+  function lista() {
+    var fixos = CFG.processos.slice();
+    salvos().forEach(function (p) { if (!fixos.some(function (f) { return f.flowId === p.flowId; })) fixos.push(p); });
+    return fixos;
+  }
+  function selecionarCodigo(id) {
+    id = parseInt(id, 10);
+    if (!id) return avisar("Digite o código numérico do processo.");
+    var l = lista(), i = l.findIndex(function (p) { return p.flowId === id; });
+    if (i < 0) {
+      var sv = salvos(); sv.push({ flowId: id, nome: "Processo " + id }); guardar(sv);
+      i = lista().findIndex(function (p) { return p.flowId === id; });
+    }
+    S.proc = i;
+    marcarEndereco(id);
+    carregar();
+  }
+  // Troca o nome provisório ("Processo 106") pelo nome real que veio da API.
+  function atualizarNome(id, nome) {
+    if (!nome) return;
+    var sv = salvos(), mudou = false;
+    sv.forEach(function (p) { if (p.flowId === id && p.nome !== nome) { p.nome = nome; mudou = true; } });
+    if (mudou) guardar(sv);
+  }
+  function marcarEndereco(id) { history.replaceState(null, "", location.pathname + location.search + CFG.gatilho + "=" + id); }
 
   // ======================= API =======================
   async function chamar(url, opcoes) {
@@ -131,11 +182,15 @@
       corpo[P.fluxo] = proc.flowId;
       corpo[P.inicioDe] = iso(de);
       corpo[P.inicioAte] = iso(ate);
-      if (CFG.camposFormulario.length) corpo[P.campos] = CFG.camposFormulario;
+      var cf = camposDoProcesso(proc.flowId).map(function (c) { return c.campo; });
+      if (cf.length) corpo[P.campos] = cf;
       corpo[P.pagina] = pg;
       corpo[P.porPagina] = CFG.porPagina;
-      var qs = "?showFinishedInstanceTasks=true&showPendingInstanceTasks=true&showPendingAssignees=true";
-      var r = await chamar(CFG.urlRelatorio + qs, {
+      // Confirmado em homologação: estes três precisam ir no corpo, não no endereço.
+      corpo.showFinishedInstanceTasks = true;
+      corpo.showPendingInstanceTasks = true;
+      corpo.showPendingAssignees = true;
+      var r = await chamar(CFG.urlRelatorio, {
         method: "POST",
         credentials: "same-origin",
         headers: { "Content-Type": "application/json", "Accept": "application/json" },
@@ -180,15 +235,15 @@
   // ======================= NORMALIZAÇÃO =======================
   function normalizar(brutos) {
     var agora = new Date();
-    return brutos.map(function (i) {
+    return brutos.filter(function (i) { return pega(i, CAMPOS.simulacao) !== true; }).map(function (i) {
       var ini = data(pega(i, CAMPOS.inicio)), fim = data(pega(i, CAMPOS.fim));
       var ativo = pega(i, CAMPOS.ativo);
       if (ativo === null) ativo = !fim;
       var res = String(pega(i, CAMPOS.resultado) || "").toLowerCase();
       var tarefas = (pega(i, CAMPOS.tarefas) || []).map(function (t) {
         var ti = data(pega(t, CAMPOS.tInicio)), tf = data(pega(t, CAMPOS.tFim)), tp = data(pega(t, CAMPOS.tPrazo));
-        var flag = pega(t, CAMPOS.tAtrasada);
-        var atrasada = flag === true || (tp ? (tf || agora) > tp : false);
+        var noPrazo = pega(t, CAMPOS.tNoPrazo);
+        var atrasada = !tf ? (tp ? agora > tp : noPrazo === false) : (typeof noPrazo === "boolean" ? !noPrazo : (tp ? tf > tp : false));
         var exec = nomeExecutor(pega(t, CAMPOS.tExecutor));
         if (!exec && !tf) {
           var resp = pega(t, CAMPOS.tResponsaveis);
@@ -215,10 +270,65 @@
     });
   }
 
+  // ======================= CAMPOS DO FORMULÁRIO =======================
+  function camposDoProcesso(flowId) {
+    try {
+      var g = JSON.parse(localStorage.getItem(CHAVE + ":campos:" + flowId) || "null");
+      if (Array.isArray(g) && g.length) return g;
+    } catch (e) {}
+    return CFG.camposPorProcesso[flowId] || [];
+  }
+  function valorCampo(s, campo) {
+    var v = s.campos[campo];
+    if (Array.isArray(v)) v = v.join(", ");
+    return v == null ? "" : String(v).trim();
+  }
+  function filtrados() {
+    if (!S.filtro) return S.sol;
+    return S.sol.filter(function (s) { return (valorCampo(s, S.filtro.campo) || "Não informado") === S.filtro.valor; });
+  }
+  // Distribuição de um campo nas solicitações abertas no período (ignora o filtro do próprio campo).
+  function distribuicao(campo) {
+    var de = new Date(Date.now() - S.periodo * 86400000);
+    var base = S.sol.filter(function (s) {
+      if (!(s.inicio && s.inicio >= de)) return false;
+      if (S.filtro && S.filtro.campo !== campo) return (valorCampo(s, S.filtro.campo) || "Não informado") === S.filtro.valor;
+      return true;
+    });
+    var m = {};
+    base.forEach(function (s) {
+      var v = valorCampo(s, campo) || "Não informado";
+      var d = m[v] || (m[v] = { valor: v, q: 0, ciclos: [], atraso: 0 });
+      d.q++;
+      if (s.atrasada || s.tarefas.some(function (t) { return t.atrasada; })) d.atraso++;
+      if (!s.ativo && !s.cancelada && s.inicio && s.fim) d.ciclos.push(dias(s.inicio, s.fim));
+    });
+    return Object.keys(m).map(function (k) {
+      var d = m[k];
+      return { valor: d.valor, q: d.q, pct: base.length ? d.q / base.length : 0, ciclo: d.ciclos.length ? d.ciclos.reduce(function (a, b) { return a + b; }, 0) / d.ciclos.length : null, pctAtraso: d.q ? d.atraso / d.q : 0 };
+    }).sort(function (a, b) { return b.q - a.q; });
+  }
+  function assuntosHtml() {
+    var flow = lista()[S.proc].flowId, cs = camposDoProcesso(flow);
+    var config = '<details class="va-noprint" style="margin-top:10px"><summary style="cursor:pointer;font-size:12px;color:#c9c3e6">Configurar campos deste processo</summary><form data-acao="campos" style="display:flex;flex-wrap:wrap;gap:8px;margin-top:8px;align-items:flex-end"><label style="flex:1 1 420px;font-size:12px;color:#c9c3e6">Nomes técnicos dos campos, separados por vírgula. Use nome=Rótulo para dar um nome amigável. Só campos de categoria: nunca nome, CPF, e-mail, telefone, dados bancários ou de saúde.<textarea name="lista" rows="2" style="width:100%;margin-top:6px;border-radius:10px;border:1px solid rgba(254,197,62,.45);background:#241f42;color:#fff;padding:8px;font:13px Consolas,monospace">' + esc(cs.map(function (c) { return c.campo + (c.rotulo !== c.campo ? "=" + c.rotulo : ""); }).join(", ")) + '</textarea></label><button class="va-btn" type="submit">Salvar e atualizar</button></form></details>';
+    if (!cs.length) return '<section class="va-card" style="margin-top:16px"><h2>Do que tratam as solicitações</h2><div class="va-sub">Nenhum campo configurado para este processo.</div>' + config + "</section>";
+    if (!S.campoAba || !cs.some(function (c) { return c.campo === S.campoAba; })) S.campoAba = cs[0].campo;
+    var abas = cs.map(function (c) { return '<button class="va-btn' + (c.campo === S.campoAba ? " on" : "") + '" data-campo-aba="' + esc(c.campo) + '" style="height:32px;font-size:12px">' + esc(c.rotulo) + "</button>"; }).join("");
+    var d = distribuicao(S.campoAba), max = d.length ? d[0].q : 1, top = d.slice(0, 10);
+    var linhas = top.map(function (x) {
+      var sel = S.filtro && S.filtro.campo === S.campoAba && S.filtro.valor === x.valor;
+      return '<button data-valor="' + esc(x.valor) + '" aria-pressed="' + !!sel + '" style="display:grid;grid-template-columns:minmax(140px,2fr) 3fr 60px 70px 80px;gap:10px;align-items:center;width:100%;padding:7px 8px;border-radius:10px;border:1px solid ' + (sel ? "#fec53e" : "transparent") + ";background:" + (sel ? "rgba(254,197,62,.12)" : "transparent") + ';color:#f4f2fb;font:13px Inter,Segoe UI,sans-serif;text-align:left;cursor:pointer"><span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="' + esc(x.valor) + '">' + esc(x.valor) + '</span><span class="va-barra"><i style="width:' + (x.q / max * 100) + '%;background:linear-gradient(90deg,#fec53e,#a99cf0)"></i></span><b class="num">' + fmtInt(x.q) + '</b><span class="num" style="color:#c9c3e6">' + Math.round(x.pct * 100) + '%</span><span class="num" style="color:#c9c3e6">' + fmt1(x.ciclo) + " d</span></button>";
+    }).join("");
+    var resto = d.length > 10 ? '<div class="va-sub" style="margin-top:6px">+ ' + (d.length - 10) + " outros valores (todos no Excel)</div>" : "";
+    return '<section class="va-card" style="margin-top:16px"><div style="display:flex;flex-wrap:wrap;justify-content:space-between;gap:10px;align-items:baseline"><div><h2>Do que tratam as solicitações</h2><div class="va-sub">Abertas nos últimos ' + S.periodo + ' dias · clique num valor para filtrar o painel inteiro</div></div><div role="group" aria-label="Campo analisado" style="display:flex;flex-wrap:wrap;gap:6px">' + abas + "</div></div>" +
+      '<div style="display:grid;grid-template-columns:minmax(140px,2fr) 3fr 60px 70px 80px;gap:10px;padding:10px 8px 4px;font-size:11px;color:#a9a2cf"><span>Valor</span><span></span><span class="num">Qtd.</span><span class="num">%</span><span class="num">Ciclo</span></div>' +
+      (linhas || '<div class="va-sub" style="padding:8px">Nenhuma solicitação aberta no período.</div>') + resto + config + "</section>";
+  }
+
   // ======================= CÁLCULOS =======================
   function calcular() {
     var agora = new Date(), de = new Date(agora - S.periodo * 86400000);
-    var sol = S.sol;
+    var sol = filtrados();
     var abertas = sol.filter(function (s) { return s.ativo; });
     var concl = sol.filter(function (s) { return !s.ativo && !s.cancelada && s.fim && s.fim >= de; });
     var canc = sol.filter(function (s) { return s.cancelada && s.fim && s.fim >= de; });
@@ -302,11 +412,11 @@
 
   // ======================= CARGA =======================
   async function carregar() {
-    var proc = CFG.processos[S.proc];
-    S.carregando = true; S.erro = ""; S.aviso = ""; S.etapaSel = null; desenhar();
+    var proc = lista()[S.proc];
+    S.carregando = true; S.erro = ""; S.aviso = ""; S.etapaSel = null; S.filtro = null; desenhar();
     var agora = new Date(), de = new Date(agora - Math.max(S.periodo, 90) * 86400000);
     try {
-      if (!proc || !proc.flowId) throw new Error("Preencha o flowId do processo em CFG.processos.");
+      if (!proc || !proc.flowId) throw new Error("Informe o código do processo no campo Código.");
       try {
         S.brutos = await buscarRelatorio(proc, de, agora);
         S.fonte = "Relatório (" + CFG.urlRelatorio + ")";
@@ -319,6 +429,7 @@
       }
       S.sol = normalizar(S.brutos);
       S.consultadoEm = new Date();
+      if (S.brutos.length) atualizarNome(proc.flowId, pega(S.brutos[0], CAMPOS.processo));
       S.diag = montarDiagnostico(S.brutos);
       if (CFG.diagnostico) console.info("[Analytics Vitru] diagnóstico", S.diag);
     } catch (e) {
@@ -351,12 +462,15 @@
     });
   }
   function linhasExport() {
-    var c = calcular(), proc = CFG.processos[S.proc];
+    var c = calcular(), proc = lista()[S.proc];
     var cab = [["Painel de analytics - " + proc.nome], ["Período: últimos " + S.periodo + " dias"], ["Exportado por " + usuarioLogado() + " em " + fmtDataHora(new Date()) + " - USO INTERNO"], []];
-    var camposForm = CFG.camposFormulario;
-    var sol = cab.concat([["ID", "Início", "Fim", "Situação", "Etapa atual", "Em atraso"].concat(camposForm)]).concat(S.sol.map(function (s) {
-      return [s.id, fmtData(s.inicio), fmtData(s.fim), s.ativo ? "Em andamento" : s.cancelada ? "Cancelada" : "Concluída", s.etapaAtual, s.atrasada ? "Sim" : "Não"].concat(camposForm.map(function (k) { var v = s.campos[k]; return Array.isArray(v) ? v.join(", ") : v == null ? "" : v; }));
+    var camposForm = camposDoProcesso(proc.flowId);
+    if (S.filtro) cab.splice(2, 0, ["Filtro: " + S.filtro.rotulo + " = " + S.filtro.valor]);
+    var sol = cab.concat([["ID", "Início", "Fim", "Situação", "Etapa atual", "Em atraso"].concat(camposForm.map(function (c) { return c.rotulo; }))]).concat(filtrados().map(function (s) {
+      return [s.id, fmtData(s.inicio), fmtData(s.fim), s.ativo ? "Em andamento" : s.cancelada ? "Cancelada" : "Concluída", s.etapaAtual, s.atrasada ? "Sim" : "Não"].concat(camposForm.map(function (c) { return valorCampo(s, c.campo); }));
     }));
+    var dist = cab.concat([["Campo", "Valor", "Solicitações", "%", "Ciclo médio (dias)", "% com atraso"]]);
+    camposForm.forEach(function (c) { distribuicao(c.campo).forEach(function (d) { dist.push([c.rotulo, d.valor, d.q, Math.round(d.pct * 100) + "%", d.ciclo == null ? "" : +d.ciclo.toFixed(2), Math.round(d.pctAtraso * 100) + "%"]); }); });
     var et = cab.concat([["Etapa", "Em andamento", "Em atraso", "Concluídas", "Tempo médio (dias)", "% no prazo"]]).concat(c.etapas.map(function (e) {
       return [e.nome, e.andamento, e.atraso, e.concluidas, e.tempo == null ? "" : +e.tempo.toFixed(2), e.pctPrazo == null ? "" : Math.round(e.pctPrazo * 100) + "%"];
     }));
@@ -366,11 +480,11 @@
     var ind = cab.concat([["Indicador", "Valor"], ["Em andamento", c.kpis.andamento], ["Concluídas no período", c.kpis.concluidas], ["Tarefas em atraso", c.kpis.atraso], ["Ciclo médio (dias)", c.kpis.ciclo == null ? "" : +c.kpis.ciclo.toFixed(2)]])
       .concat(c.gauges.map(function (g) { return [g.rot, g.v == null ? "" : Math.round(g.v * 100) + "%"]; }))
       .concat([[], ["Envelhecimento das abertas", ""]]).concat(c.faixas.map(function (f) { return [f.rot, f.q]; }));
-    return { Solicitacoes: sol, Etapas: et, Analistas: an, Indicadores: ind };
+    return { Solicitacoes: sol, Assuntos: dist, Etapas: et, Analistas: an, Indicadores: ind };
   }
   async function exportarExcel() {
     if (!S.sol.length) return avisar("Não há dados para exportar.");
-    var abas = linhasExport(), proc = CFG.processos[S.proc];
+    var abas = linhasExport(), proc = lista()[S.proc];
     var nome = "Analytics " + proc.nome + " " + new Date().toISOString().slice(0, 10);
     try {
       if (!window.XLSX) await carregarScript(CFG.xlsxCdn);
@@ -389,7 +503,7 @@
   function exportarPdf() {
     if (!S.sol.length) return avisar("Não há dados para exportar.");
     var r = raiz.querySelector(".va-print-cab");
-    r.textContent = CFG.processos[S.proc].nome + " · últimos " + S.periodo + " dias · exportado por " + usuarioLogado() + " em " + fmtDataHora(new Date()) + " · uso interno";
+    r.textContent = lista()[S.proc].nome + " · últimos " + S.periodo + " dias · exportado por " + usuarioLogado() + " em " + fmtDataHora(new Date()) + " · uso interno";
     document.documentElement.classList.add("va-imprimindo");
     setTimeout(function () { window.print(); document.documentElement.classList.remove("va-imprimindo"); }, 50);
   }
@@ -505,15 +619,17 @@
 
   function desenhar() {
     if (!raiz) return;
-    var proc = CFG.processos[S.proc] || { nome: "—" };
-    var opcoes = CFG.processos.map(function (p, i) { return '<option value="' + i + '"' + (i === S.proc ? " selected" : "") + ">" + esc(p.nome) + "</option>"; }).join("");
+    var proc = lista()[S.proc] || { nome: "—" };
+    var opcoes = lista().map(function (p, i) { return '<option value="' + i + '"' + (i === S.proc ? " selected" : "") + ">" + esc(p.nome) + "</option>"; }).join("");
     var chips = [7, 30, 90].map(function (d) { return '<button class="va-btn' + (d === S.periodo ? " on" : "") + '" data-periodo="' + d + '">' + d + " dias</button>"; }).join("");
     var cab = '<div class="va-cab"><img src="' + CFG.asterisco + '" alt="Vitru" width="36" height="36" style="object-fit:contain"><div style="margin-right:auto"><h1>Analytics de processos</h1><div class="va-sub">Automação de Processos Vitru · dados do Zeev</div></div>' +
       '<label class="va-sub va-noprint" style="display:flex;flex-direction:column;gap:4px;text-transform:uppercase;letter-spacing:.8px;font-size:11px">Processo<select data-acao="processo">' + opcoes + "</select></label>" +
+      '<form class="va-noprint" data-acao="codigo" style="display:flex;flex-direction:column;gap:4px;align-self:flex-end"><label for="va-codigo" class="va-sub" style="text-transform:uppercase;letter-spacing:.8px;font-size:11px">Código</label><div style="display:flex;gap:6px"><input id="va-codigo" name="codigo" inputmode="numeric" pattern="[0-9]*" placeholder="Ex.: 106" style="width:90px;height:40px;padding:0 10px;border-radius:10px;border:1px solid rgba(254,197,62,.45);background:#241f42;color:#fff;font:600 13px Inter,Segoe UI,sans-serif"><button class="va-btn" type="submit">Abrir</button></div></form>' +
       '<div class="va-noprint" role="group" aria-label="Período" style="display:flex;gap:6px;align-self:flex-end">' + chips + "</div>" +
       '<div class="va-noprint" style="display:flex;gap:8px;align-self:flex-end"><button class="va-btn out" data-acao="excel">Dados em Excel</button><button class="va-btn pri" data-acao="pdf">Gráficos em PDF</button><button class="va-btn" data-acao="fechar" aria-label="Fechar painel">✕</button></div></div>';
     var status = '<div class="va-print-cab"></div><div class="va-status"><span class="va-tag">Teste · v' + CFG.versao + "</span>" +
       (S.consultadoEm ? "<span>Dados consultados em " + fmtDataHora(S.consultadoEm) + "</span><span>" + fmtInt(S.sol.length) + " solicitações</span><span>Fonte: " + esc(S.fonte) + "</span>" : "") +
+      (S.filtro ? '<span class="va-tag" style="background:#fec53e;color:#1d1934">Filtro: ' + esc(S.filtro.rotulo) + " = " + esc(S.filtro.valor) + ' <button class="va-noprint" data-acao="limpar-filtro" aria-label="Limpar filtro" style="border:0;background:none;color:#1d1934;font-weight:700;cursor:pointer">✕</button></span>' : "") +
       '<button class="va-btn va-noprint" data-acao="recarregar" style="height:30px;font-size:12px">Atualizar</button></div>';
     var alertas = (S.erro ? '<div class="va-alerta" role="alert">Erro: ' + esc(S.erro) + "</div>" : "") + (S.aviso ? '<div class="va-alerta" style="background:rgba(254,197,62,.12);border-color:#fec53e;color:#ffe6a8">' + esc(S.aviso) + "</div>" : "");
 
@@ -554,7 +670,7 @@
       return "<tr><td>" + esc(a.nome) + '</td><td class="num">' + fmtInt(a.concluidas) + '</td><td class="num">' + fmtInt(a.comVoce) + '</td><td class="num">' + fmt1(a.tempo) + ' d</td><td class="num">' + (a.pctPrazo == null ? "–" : Math.round(a.pctPrazo * 100) + "%") + "</td></tr>";
     }).join("") + "</tbody></table>" : '<div class="va-sub">A API não devolveu o executor das tarefas. Confira o quadro Diagnóstico.</div>') + "</section>";
 
-    raiz.innerHTML = '<div class="va-wrap">' + cab + status + alertas + '<div class="va-grade"><div class="va-col">' + kpis + barras + idade + '</div><div class="va-centro">' + palco + det + '</div><div class="va-col">' + gauges + gargalos + analistas + "</div></div>" + diagHtml() + "</div>" + toastHtml();
+    raiz.innerHTML = '<div class="va-wrap">' + cab + status + alertas + '<div class="va-grade"><div class="va-col">' + kpis + barras + idade + '</div><div class="va-centro">' + palco + det + '</div><div class="va-col">' + gauges + gargalos + analistas + "</div></div>" + assuntosHtml() + diagHtml() + "</div>" + toastHtml();
   }
   function kpi(r, v, s, cor) { return '<div class="va-kpi"><small>' + r + '</small><b style="color:' + cor + '">' + v + '</b><span class="va-sub">' + s + "</span></div>"; }
   function toastHtml() { return S.toast ? '<div class="va-toast" role="status">' + esc(S.toast) + "</div>" : ""; }
@@ -569,15 +685,38 @@
       var b = ev.target.closest("button");
       if (!b) return;
       if (b.dataset.periodo) { S.periodo = +b.dataset.periodo; S.etapaSel = null; desenhar(); return; }
+      if (b.dataset.campoAba) { S.campoAba = b.dataset.campoAba; desenhar(); return; }
+      if (b.dataset.valor !== undefined) {
+        var cs = camposDoProcesso(lista()[S.proc].flowId).find(function (c) { return c.campo === S.campoAba; });
+        S.filtro = S.filtro && S.filtro.campo === S.campoAba && S.filtro.valor === b.dataset.valor ? null : { campo: S.campoAba, rotulo: cs ? cs.rotulo : S.campoAba, valor: b.dataset.valor };
+        S.etapaSel = null; desenhar(); return;
+      }
       if (b.dataset.etapa) { S.etapaSel = b.dataset.etapa; desenhar(); return; }
       var a = b.dataset.acao;
       if (a === "fechar") fechar();
       else if (a === "excel") exportarExcel();
       else if (a === "pdf") exportarPdf();
       else if (a === "recarregar") carregar();
+      else if (a === "limpar-filtro") { S.filtro = null; S.etapaSel = null; desenhar(); }
     });
     raiz.addEventListener("change", function (ev) {
-      if (ev.target.dataset.acao === "processo") { S.proc = +ev.target.value; carregar(); }
+      if (ev.target.dataset.acao === "processo") { S.proc = +ev.target.value; marcarEndereco(lista()[S.proc].flowId); carregar(); }
+    });
+    raiz.addEventListener("submit", function (ev) {
+      if (ev.target.dataset.acao !== "codigo") return;
+      ev.preventDefault();
+      selecionarCodigo(ev.target.elements.codigo.value);
+    });
+    raiz.addEventListener("submit", function (ev) {
+      if (ev.target.dataset.acao !== "campos") return;
+      ev.preventDefault();
+      var txt = ev.target.elements.lista.value, flow = lista()[S.proc].flowId;
+      var novos = txt.split(/[,;\n]/).map(function (x) { return x.trim().replace(/^inp/, ""); }).filter(Boolean).map(function (x) {
+        var p = x.split("="); return { campo: p[0].trim(), rotulo: (p[1] || p[0]).trim() };
+      });
+      try { localStorage.setItem(CHAVE + ":campos:" + flow, JSON.stringify(novos)); } catch (e) {}
+      S.campoAba = null; S.filtro = null;
+      carregar();
     });
     raiz.addEventListener("pointermove", function (ev) {
       var p = ev.target.closest && ev.target.closest("[data-palco]");
@@ -605,9 +744,19 @@
   function fechar() {
     if (raiz) raiz.style.display = "none";
     document.documentElement.style.overflow = "";
-    if (location.hash === CFG.gatilho) history.replaceState(null, "", location.pathname + location.search);
+    if (location.hash.indexOf(CFG.gatilho) === 0) history.replaceState(null, "", location.pathname + location.search);
   }
-  function verificar() { if (location.hash === CFG.gatilho) abrir(); }
+  function verificar() {
+    var h = location.hash;
+    if (h.indexOf(CFG.gatilho) !== 0) return;
+    var cod = parseInt(h.slice(CFG.gatilho.length + 1), 10);
+    if (cod) {
+      var l = lista(), i = l.findIndex(function (p) { return p.flowId === cod; });
+      if (i < 0) { var sv = salvos(); sv.push({ flowId: cod, nome: "Processo " + cod }); guardar(sv); i = lista().findIndex(function (p) { return p.flowId === cod; }); }
+      if (i !== S.proc || !S.consultadoEm) { S.proc = i; S.consultadoEm = null; }
+    }
+    abrir();
+  }
   window.addEventListener("hashchange", verificar);
   if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", verificar); else verificar();
 
