@@ -1,8 +1,34 @@
-// Painel Vitru na tela "Iniciar aplicativos" do Zeev (v2.4 - solicitações, pendências e detalhe)
+// Painel Vitru na tela "Iniciar aplicativos" do Zeev (v2.5 - solicitações, pendências, detalhe e entrada pela tela inicial)
 // Carregar em Configurar > Personalização > Código customizado:
-// <script src="https://agentelabsvitru-lang.github.io/login_zeev_vd_hml/painel-vitru-home.js?v=11" defer></script>
+// <script src="https://agentelabsvitru-lang.github.io/login_zeev_vd_hml/painel-vitru-home.js?v=13" defer></script>
 // Não carregar junto com tela-inicial-v2.js, tela-inicial-amigavel.js ou painel-tela-inicial.js:
 // eles reescrevem a mesma tela.
+// Depois do login, leva para a tela inicial (/my/services) em vez da página padrão do Zeev
+// (/my/tasks ou /report/my). Só age logo após o login e nunca quando o login veio de um link
+// específico (ex.: e-mail de tarefa, que traz inpRedirectURL para outra página).
+(function () {
+    try {
+        var CHAVE = "vitru-home:ir-inicio", JANELA_MS = 15 * 60 * 1000;
+        var p = location.pathname;
+        if (/^\/login/i.test(p)) {
+            var r = decodeURIComponent(new URLSearchParams(location.search).get("inpRedirectURL") || "");
+            if (!r || /^\/?(my\/tasks|report\/my|my\/services)?\/?$/i.test(r)) {
+                sessionStorage.setItem(CHAVE, String(Date.now()));
+            } else {
+                sessionStorage.removeItem(CHAVE);
+            }
+            return;
+        }
+        var marcado = Number(sessionStorage.getItem(CHAVE) || 0);
+        if (marcado) {
+            sessionStorage.removeItem(CHAVE);
+            if (Date.now() - marcado < JANELA_MS && /^\/(my\/tasks|report\/my)\/?$/i.test(p)) {
+                location.replace("/my/services");
+            }
+        }
+    } catch (e) { /* sem sessionStorage: segue o padrão do Zeev */ }
+})();
+
 (function () {
     "use strict";
 
