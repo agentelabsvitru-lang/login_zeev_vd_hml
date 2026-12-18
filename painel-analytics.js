@@ -1,11 +1,11 @@
-// Painel de analytics de processos no Zeev (v0.4 - teste em homologação)
+// Painel de analytics de processos no Zeev (v0.5 - teste em homologação)
 // Automação de Processos Vitru
 // Abre em qualquer tela do Zeev pelo endereço com #analytics, por exemplo:
 //   https://hmlvitru.zeev.it/my/services#analytics
 // Para abrir direto num processo, ponha o código dele depois do sinal de igual:
 //   https://hmlvitru.zeev.it/my/services#analytics=106
 // Carregar no Código customizado:
-//   <script src="https://agentelabsvitru-lang.github.io/login_zeev_vd_hml/painel-analytics.js?v=4" defer></script>
+//   <script src="https://agentelabsvitru-lang.github.io/login_zeev_vd_hml/painel-analytics.js?v=5" defer></script>
 //
 // SEGURANÇA: este arquivo é público (GitHub Pages). Nunca coloque token aqui.
 // Nesta versão de teste, a API é chamada com a sessão de quem está logado,
@@ -17,7 +17,7 @@
 
   // ======================= CONFIGURAÇÃO =======================
   var CFG = {
-    versao: "0.4-teste",
+    versao: "0.5-teste",
     gatilho: "#analytics",
     // Processos que já aparecem no seletor. Outros podem ser abertos pelo campo "Código"
     // ou pelo endereço #analytics=CODIGO, e ficam guardados neste navegador.
@@ -52,6 +52,12 @@
       pagina: "pageNumber",
       porPagina: "recordsPerPage"
     },
+    // Processos sem campos configurados: o painel lê os nomes dos campos no formulário de uma
+    // solicitação e mantém só os de categoria (poucos valores que se repetem).
+    descobertaAutomatica: true,
+    maxValoresCategoria: 40,
+    // Nomes de campo que nunca são pedidos à API na descoberta automática (dados pessoais e texto livre).
+    camposSensiveis: /nome|cpf|\brg\b|e?mail|celular|telefone|fone|whats|chapa|matricula|endereco|\bcep\b|nascimento|admissao|demissao|salario|remunera|banco|agencia|conta[^t]|conta$|pix|saude|doenca|\bcid\b|laudo|anexo|arquivo|assinatura|observ|parecer|justificativa|detalhamento|comentario|mensagem|token|senha|link|url|dependente|^dep[A-Z]|informativo|orientacao/i,
     urlRelatorio: "/api/2/instances/report",
     porPagina: 30,
     maxPaginas: 30,
@@ -128,6 +134,9 @@
     etapaSel: null,
     campoAba: null,
     filtros: {},
+    linhas: [""],
+    camposAuto: {},
+    descobertos: {},
     carregando: false,
     erro: "",
     aviso: "",
@@ -186,7 +195,8 @@
       corpo[P.fluxo] = proc.flowId;
       corpo[P.inicioDe] = iso(de);
       corpo[P.inicioAte] = iso(ate);
-      var cf = camposDoProcesso(proc.flowId).map(function (c) { return c.campo; });
+      var cf = (camposManuais(proc.flowId) || []).map(function (c) { return c.campo; });
+      if (!cf.length) cf = S.descobertos[proc.flowId] || [];
       if (cf.length) corpo[P.campos] = cf;
       corpo[P.pagina] = pg;
       corpo[P.porPagina] = CFG.porPagina;
@@ -275,12 +285,59 @@
   }
 
   // ======================= CAMPOS DO FORMULÁRIO =======================
-  function camposDoProcesso(flowId) {
+  function camposManuais(flowId) {
     try {
       var g = JSON.parse(localStorage.getItem(CHAVE + ":campos:" + flowId) || "null");
       if (Array.isArray(g) && g.length) return g;
     } catch (e) {}
-    return CFG.camposPorProcesso[flowId] || [];
+    return CFG.camposPorProcesso[flowId] || null;
+  }
+  // Campos usados no painel: os configurados; se não houver, os descobertos automaticamente.
+  function camposDoProcesso(flowId) {
+    return camposManuais(flowId) || S.camposAuto[flowId] || [];
+  }
+  function modoAutomatico(flowId) { return !camposManuais(flowId); }
+  var ACENTOS = { solicitacao: "solicitação", descricao: "descrição", observacao: "observação", beneficio: "benefício", area: "área", duvida: "dúvida", codigo: "código", numero: "número", necessario: "necessário", alteracao: "alteração", inclusao: "inclusão", exclusao: "exclusão", operacao: "operação", aprovacao: "aprovação", unidade: "unidade", servico: "serviço", periodo: "período", categoria: "categoria", motivo: "motivo", tipo: "tipo", acao: "ação", gestao: "gestão", situacao: "situação", modalidade: "modalidade", reembolso: "reembolso" };
+  function rotuloAuto(nome) {
+    var t = nome.replace(/([a-z0-9])([A-Z])/g, "$1 $2").replace(/_/g, " ").toLowerCase().split(" ").map(function (w) { return ACENTOS[w] || w; }).join(" ");
+    return t.charAt(0).toUpperCase() + t.slice(1);
+  }
+  // Lê os nomes dos campos no formulário de uma solicitação (página de detalhe do próprio Zeev).
+  async function descobrirCampos(proc, de, ate) {
+    var chave = CHAVE + ":auto:" + proc.flowId;
+    try {
+      var c = JSON.parse(localStorage.getItem(chave) || "null");
+      if (c && c.campos && Date.now() - c.em < 7 * 86400000) return c.campos;
+    } catch (e) {}
+    var P = CFG.parametros, corpo = {};
+    corpo[P.fluxo] = proc.flowId; corpo[P.inicioDe] = iso(de); corpo[P.inicioAte] = iso(ate); corpo[P.pagina] = 1; corpo[P.porPagina] = 5;
+    var r = await chamar(CFG.urlRelatorio, { method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/json" }, body: JSON.stringify(corpo) });
+    if (!r.ok) return [];
+    var lote = await r.json();
+    var link = Array.isArray(lote) && lote.length ? lote[0].reportLink : null;
+    if (!link) return [];
+    var html = await (await fetch(link, { credentials: "same-origin" })).text();
+    var doc = new DOMParser().parseFromString(html, "text/html"), vistos = {}, nomes = [];
+    doc.querySelectorAll("[xname]").forEach(function (e) {
+      var n = String(e.getAttribute("xname")).replace(/^inp/, "");
+      if (!n || vistos[n]) return;
+      vistos[n] = 1;
+      if (!CFG.camposSensiveis.test(n)) nomes.push(n);
+    });
+    try { localStorage.setItem(chave, JSON.stringify({ em: Date.now(), campos: nomes })); } catch (e) {}
+    return nomes;
+  }
+  // Mantém só campos de categoria: preenchidos, com 2 a N valores que se repetem e texto curto.
+  function classificar(nomes, sol) {
+    return nomes.filter(function (n) {
+      var cont = {}, preench = 0, tam = 0;
+      sol.forEach(function (s) { var v = valorCampo(s, n); if (v) { preench++; tam += v.length; cont[v] = 1; } });
+      var dist = Object.keys(cont).length;
+      if (!preench || dist < 2 || dist > CFG.maxValoresCategoria) return false;
+      if (tam / preench > 60) return false;
+      if (dist === preench && preench >= 8) return false;
+      return true;
+    }).map(function (n) { return { campo: n, rotulo: rotuloAuto(n) }; });
   }
   function valorCampo(s, campo) {
     var v = s.campos[campo];
@@ -335,8 +392,8 @@
   }
   function assuntosHtml() {
     var flow = lista()[S.proc].flowId, cs = camposDoProcesso(flow);
-    var config = '<details class="va-noprint" style="margin-top:10px"><summary style="cursor:pointer;font-size:12px;color:#c9c3e6">Configurar campos deste processo</summary><form data-acao="campos" style="display:flex;flex-wrap:wrap;gap:8px;margin-top:8px;align-items:flex-end"><label style="flex:1 1 420px;font-size:12px;color:#c9c3e6">Nomes técnicos dos campos, separados por vírgula. Use nome=Rótulo para dar um nome amigável. Só campos de categoria: nunca nome, CPF, e-mail, telefone, dados bancários ou de saúde.<textarea name="lista" rows="2" style="width:100%;margin-top:6px;border-radius:10px;border:1px solid rgba(254,197,62,.45);background:#241f42;color:#fff;padding:8px;font:13px Consolas,monospace">' + esc(cs.map(function (c) { return c.campo + (c.rotulo !== c.campo ? "=" + c.rotulo : ""); }).join(", ")) + '</textarea></label><button class="va-btn" type="submit">Salvar e atualizar</button></form></details>';
-    if (!cs.length) return '<section class="va-card" style="margin-top:16px"><h2>Do que tratam as solicitações</h2><div class="va-sub">Nenhum campo configurado para este processo.</div>' + config + "</section>";
+    var config = '<details class="va-noprint" style="margin-top:10px"><summary style="cursor:pointer;font-size:12px;color:#c9c3e6">Configurar campos deste processo</summary><form data-acao="campos" style="display:flex;flex-wrap:wrap;gap:8px;margin-top:8px;align-items:flex-end"><label style="flex:1 1 420px;font-size:12px;color:#c9c3e6">' + (modoAutomatico(flow) ? "Campos descobertos automaticamente. Para fixar uma lista ou renomear, edite e salve. Deixe vazio e salve para voltar à descoberta automática. " : "Lista configurada. Deixe vazio e salve para usar a descoberta automática. ") + 'Nomes técnicos separados por vírgula; use nome=Rótulo para dar um nome amigável. Só campos de categoria: nunca nome, CPF, e-mail, telefone, dados bancários ou de saúde.<textarea name="lista" rows="2" style="width:100%;margin-top:6px;border-radius:10px;border:1px solid rgba(254,197,62,.45);background:#241f42;color:#fff;padding:8px;font:13px Consolas,monospace">' + esc(cs.map(function (c) { return c.campo + (c.rotulo !== c.campo ? "=" + c.rotulo : ""); }).join(", ")) + '</textarea></label><button class="va-btn" type="submit">Salvar e atualizar</button></form></details>';
+    if (!cs.length) return '<section class="va-card" style="margin-top:16px"><h2>Do que tratam as solicitações</h2><div class="va-sub">Nenhum campo de categoria encontrado para este processo.</div>' + config + "</section>";
     if (!S.campoAba || !cs.some(function (c) { return c.campo === S.campoAba; })) S.campoAba = cs[0].campo;
     var abas = cs.map(function (c) { return '<button class="va-btn' + (c.campo === S.campoAba ? " on" : "") + '" data-campo-aba="' + esc(c.campo) + '" style="height:32px;font-size:12px">' + esc(c.rotulo) + "</button>"; }).join("");
     var d = distribuicao(S.campoAba), max = d.length ? d[0].q : 1, top = d.slice(0, 10);
@@ -449,13 +506,16 @@
   async function carregar(manterFiltros) {
     var proc = lista()[S.proc];
     S.carregando = true; S.erro = ""; S.aviso = ""; S.etapaSel = null;
-    if (!manterFiltros) S.filtros = {};
+    if (!manterFiltros) { S.filtros = {}; S.linhas = [""]; }
     desenhar();
     var agora = new Date(), de = new Date(Math.min(S.de.getTime(), agora - 90 * 86400000));
     S.janelaDe = de;
     try {
       if (!proc || !proc.flowId) throw new Error("Informe o código do processo no campo Código.");
       try {
+        if (modoAutomatico(proc.flowId) && CFG.descobertaAutomatica && !S.descobertos[proc.flowId]) {
+          try { S.descobertos[proc.flowId] = await descobrirCampos(proc, de, agora); } catch (e) { S.descobertos[proc.flowId] = []; }
+        }
         S.brutos = await buscarRelatorio(proc, de, agora);
         S.fonte = "Relatório (" + CFG.urlRelatorio + ")";
       } catch (e) {
@@ -467,6 +527,7 @@
       }
       S.sol = normalizar(S.brutos);
       S.consultadoEm = new Date();
+      if (modoAutomatico(proc.flowId)) S.camposAuto[proc.flowId] = classificar(S.descobertos[proc.flowId] || [], S.sol);
       if (S.brutos.length) atualizarNome(proc.flowId, pega(S.brutos[0], CAMPOS.processo));
       S.diag = montarDiagnostico(S.brutos);
       if (CFG.diagnostico) console.info("[Analytics Vitru] diagnóstico", S.diag);
@@ -488,6 +549,8 @@
       camposSolicitacao: Object.keys(i),
       camposTarefa: Object.keys(tc),
       camposFormulario: (function () { var c = pega(i, CAMPOS.campos); return Array.isArray(c) ? c.map(function (x) { return x.name || x.fieldName || x.id; }) : c ? Object.keys(c) : []; })(),
+      camposDescobertos: (S.descobertos[(lista()[S.proc] || {}).flowId] || []).length,
+      camposDeCategoria: camposDoProcesso((lista()[S.proc] || {}).flowId).map(function (c) { return c.campo; }),
       executorEncontrado: !!nomeExecutor(pega(tc, CAMPOS.tExecutor)),
       prazoEncontrado: !!pega(tc, CAMPOS.tPrazo)
     };
@@ -721,13 +784,19 @@
     var cs = lista()[S.proc] ? camposDoProcesso(lista()[S.proc].flowId) : [];
     var est = "height:38px;padding:0 10px;border-radius:10px;border:1px solid rgba(254,197,62,.45);background:#241f42;color:#fff;font:600 13px Inter,Segoe UI,sans-serif";
     var datas = (S.datasAbertas || S.periodo === "custom") ? '<form data-acao="datas" style="display:flex;gap:6px;align-items:flex-end;flex-wrap:wrap"><label class="va-sub" style="display:flex;flex-direction:column;gap:4px;font-size:11px">De<input type="date" name="de" value="' + dataInput(S.de) + '" style="' + est + '"></label><label class="va-sub" style="display:flex;flex-direction:column;gap:4px;font-size:11px">Até<input type="date" name="ate" value="' + dataInput(S.ate) + '" style="' + est + '"></label><button class="va-btn" type="submit" style="height:38px">Aplicar</button></form>' : "";
-    var selects = S.sol.length ? cs.map(function (c) {
-      var vals = valoresDoCampo(c.campo), atual = S.filtros[c.campo] || "";
-      // Esconde campos sem nenhum valor preenchido na seleção atual (ex.: "Motivo da exclusão" quando o tipo é Dúvida).
-      if (!atual && vals.every(function (v) { return v.valor === "Não informado"; })) return "";
+    // Construtor de filtros: Campo 1, Campo 2... cada um com a escolha do campo e do valor.
+    var usados = S.linhas.filter(Boolean);
+    var selects = S.sol.length && cs.length ? S.linhas.map(function (campo, i) {
+      var opcCampos = '<option value="">Escolha o campo</option>' + cs.filter(function (c) { return c.campo === campo || usados.indexOf(c.campo) < 0; }).map(function (c) {
+        return '<option value="' + esc(c.campo) + '"' + (c.campo === campo ? " selected" : "") + ">" + esc(c.rotulo) + "</option>";
+      }).join("");
+      var atual = campo ? S.filtros[campo] || "" : "";
+      var vals = campo ? valoresDoCampo(campo) : [];
       if (atual && !vals.some(function (v) { return v.valor === atual; })) vals.unshift({ valor: atual, q: 0 });
-      return '<label class="va-sub" style="display:flex;flex-direction:column;gap:4px;font-size:11px;min-width:150px">' + esc(c.rotulo) + '<select data-filtro="' + esc(c.campo) + '" style="' + est + ";max-width:230px" + (atual ? ";border-color:#fec53e;background:#3d3424" : "") + '"><option value="">Todos</option>' + vals.map(function (v) { return '<option value="' + esc(v.valor) + '"' + (v.valor === atual ? " selected" : "") + ">" + esc(v.valor) + " (" + v.q + ")</option>"; }).join("") + "</select></label>";
-    }).join("") : "";
+      var selValor = '<select data-linha-valor="' + i + '" aria-label="Valor do campo ' + (i + 1) + '"' + (campo ? "" : " disabled") + ' style="' + est + ";min-width:170px;max-width:240px" + (atual ? ";border-color:#fec53e;background:#3d3424" : "") + '"><option value="">Todos</option>' + vals.map(function (v) { return '<option value="' + esc(v.valor) + '"' + (v.valor === atual ? " selected" : "") + ">" + esc(v.valor) + " (" + v.q + ")</option>"; }).join("") + "</select>";
+      return '<div style="display:flex;flex-direction:column;gap:4px"><span class="va-sub" style="font-size:11px">Campo ' + (i + 1) + '</span><div style="display:flex;gap:6px"><select data-linha-campo="' + i + '" aria-label="Campo ' + (i + 1) + '" style="' + est + ';min-width:160px;max-width:220px">' + opcCampos + "</select>" + selValor +
+        (S.linhas.length > 1 ? '<button class="va-btn" data-acao="remover-linha" data-i="' + i + '" aria-label="Remover campo ' + (i + 1) + '" style="height:38px;padding:0 10px">✕</button>' : "") + "</div></div>";
+    }).join("") + (S.linhas.length < 4 && usados.length < cs.length ? '<button class="va-btn" data-acao="adicionar-linha" style="height:38px">+ Campo</button>' : "") : (S.sol.length ? '<span class="va-sub">Nenhum campo de categoria encontrado neste processo. Configure em "Configurar campos", no fim da página.</span>' : "");
     return '<section class="va-card va-noprint" style="margin-bottom:14px;padding:12px 15px"><div style="display:flex;flex-wrap:wrap;gap:14px;align-items:flex-end">' +
       '<div style="display:flex;flex-direction:column;gap:4px"><span class="va-sub" style="font-size:11px">Período</span><div role="group" aria-label="Período" style="display:flex;gap:6px;flex-wrap:wrap">' + chips + "</div></div>" + datas + selects +
       (temFiltros() ? '<button class="va-btn" data-acao="limpar-filtro" style="height:38px">Limpar filtros</button>' : "") + "</div></section>";
@@ -758,7 +827,13 @@
       if (b.dataset.campoAba) { S.campoAba = b.dataset.campoAba; desenhar(); return; }
       if (b.dataset.valor !== undefined) {
         if (S.filtros[S.campoAba] === b.dataset.valor) delete S.filtros[S.campoAba];
-        else S.filtros[S.campoAba] = b.dataset.valor;
+        else {
+          S.filtros[S.campoAba] = b.dataset.valor;
+          if (S.linhas.indexOf(S.campoAba) < 0) {
+            var vazia = S.linhas.indexOf("");
+            if (vazia > -1) S.linhas[vazia] = S.campoAba; else S.linhas.push(S.campoAba);
+          }
+        }
         S.etapaSel = null; desenhar(); return;
       }
       if (b.dataset.etapa) { S.etapaSel = b.dataset.etapa; desenhar(); return; }
@@ -767,10 +842,24 @@
       else if (a === "excel") exportarExcel();
       else if (a === "pdf") exportarPdf();
       else if (a === "recarregar") carregar();
-      else if (a === "limpar-filtro") { S.filtros = {}; S.etapaSel = null; desenhar(); }
+      else if (a === "limpar-filtro") { S.filtros = {}; S.linhas = [""]; S.etapaSel = null; desenhar(); }
+      else if (a === "adicionar-linha") { S.linhas.push(""); desenhar(); }
+      else if (a === "remover-linha") { var rm = S.linhas.splice(+b.dataset.i, 1)[0]; if (rm) delete S.filtros[rm]; if (!S.linhas.length) S.linhas = [""]; S.etapaSel = null; desenhar(); }
       else if (a === "personalizado") { S.datasAbertas = !S.datasAbertas; desenhar(); }
     });
     raiz.addEventListener("change", function (ev) {
+      if (ev.target.dataset.linhaCampo !== undefined) {
+        var i = +ev.target.dataset.linhaCampo, antigo = S.linhas[i];
+        if (antigo) delete S.filtros[antigo];
+        S.linhas[i] = ev.target.value;
+        if (ev.target.value) S.campoAba = ev.target.value;
+        S.etapaSel = null; desenhar(); return;
+      }
+      if (ev.target.dataset.linhaValor !== undefined) {
+        var c2 = S.linhas[+ev.target.dataset.linhaValor];
+        if (c2) { if (ev.target.value) S.filtros[c2] = ev.target.value; else delete S.filtros[c2]; }
+        S.etapaSel = null; desenhar(); return;
+      }
       if (ev.target.dataset.filtro) {
         var campo = ev.target.dataset.filtro, v = ev.target.value;
         if (v) S.filtros[campo] = v; else delete S.filtros[campo];
@@ -800,8 +889,11 @@
       var novos = txt.split(/[,;\n]/).map(function (x) { return x.trim().replace(/^inp/, ""); }).filter(Boolean).map(function (x) {
         var p = x.split("="); return { campo: p[0].trim(), rotulo: (p[1] || p[0]).trim() };
       });
-      try { localStorage.setItem(CHAVE + ":campos:" + flow, JSON.stringify(novos)); } catch (e) {}
-      S.campoAba = null; S.filtros = {};
+      try {
+        if (novos.length) localStorage.setItem(CHAVE + ":campos:" + flow, JSON.stringify(novos));
+        else { localStorage.removeItem(CHAVE + ":campos:" + flow); localStorage.removeItem(CHAVE + ":auto:" + flow); delete S.descobertos[flow]; }
+      } catch (e) {}
+      S.campoAba = null; S.filtros = {}; S.linhas = [""];
       carregar();
     });
     raiz.addEventListener("pointermove", function (ev) {
