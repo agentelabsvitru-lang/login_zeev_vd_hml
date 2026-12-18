@@ -1,6 +1,6 @@
-// Painel Vitru na tela "Iniciar aplicativos" do Zeev (v2.2 - solicitações e pendências)
+// Painel Vitru na tela "Iniciar aplicativos" do Zeev (v2.3 - solicitações, pendências e detalhe)
 // Carregar em Configurar > Personalização > Código customizado:
-// <script src="https://agentelabsvitru-lang.github.io/login_zeev_vd_hml/painel-vitru-home.js?v=8" defer></script>
+// <script src="https://agentelabsvitru-lang.github.io/login_zeev_vd_hml/painel-vitru-home.js?v=9" defer></script>
 // Não carregar junto com tela-inicial-v2.js, tela-inicial-amigavel.js ou painel-tela-inicial.js:
 // eles reescrevem a mesma tela.
 (function () {
@@ -68,14 +68,14 @@
     }
 
     function carregar() {
-        var chave = CFG.id + ":dados:v2";
+        var chave = CFG.id + ":dados:v3";
         try {
             var c = JSON.parse(sessionStorage.getItem(chave) || "null");
             if (c && Date.now() - c.em < CFG.cacheMs) {
                 return Promise.resolve(c);
             }
         } catch (e) { /* sem cache */ }
-        return Promise.all([buscarTudo("/api/2/assignments"), buscarTudo("/api/2/instances")]).then(function (r) {
+        return Promise.all([buscarTudo("/api/2/assignments"), buscarTudo("/api/2/instances?showPendingInstanceTasks=true&showFinishedInstanceTasks=true")]).then(function (r) {
             var d = { em: Date.now(), tarefas: r[0], minhas: r[1] };
             try {
                 sessionStorage.setItem(chave, JSON.stringify(d));
@@ -125,7 +125,17 @@
     // "Raia - Etapa": devolve as duas partes
     function partesTarefa(nome) {
         var p = String(nome || "").split(" - ");
-        return { etapa: (p[p.length - 1] || "").trim(), raia: p.length > 1 ? p.slice(0, -1).join(" - ").trim() : "" };
+        var raia = p.length > 1 ? p.slice(0, -1).join(" - ").trim() : "";
+        if (raia && raia === raia.toUpperCase()) {
+            // "REMUNERAÇÃO E BENEFÍCIOS" -> "Remuneração e Benefícios" (siglas curtas ficam como estão)
+            raia = raia.toLowerCase().replace(/[^\s-]+/g, function (w, i) {
+                if (i > 0 && /^(e|de|da|do|das|dos|em|a|o)$/.test(w)) {
+                    return w;
+                }
+                return w.length <= 3 && i === 0 && /^(rh|ti|csc)$/.test(w) ? w.toUpperCase() : w.charAt(0).toUpperCase() + w.slice(1);
+            });
+        }
+        return { etapa: (p[p.length - 1] || "").trim(), raia: raia };
     }
 
     function textoPrazo(iso) {
@@ -416,8 +426,8 @@
             }
             var st = STATUS[l.st];
             return "<tr>" +
-                '<td class="vh-t-prot"><a href="' + link + '">#' + esc(i.id) + "</a></td>" +
-                '<td><a class="vh-t-serv" href="' + link + '">' + esc(limparNome(i.requestName)) + "</a>" +
+                '<td class="vh-t-prot"><a href="' + link + '" data-inst="' + esc(i.id) + '">#' + esc(i.id) + "</a></td>" +
+                '<td><a class="vh-t-serv" href="' + link + '" data-inst="' + esc(i.id) + '">' + esc(limparNome(i.requestName)) + "</a>" +
                     '<div class="vh-t-sub">Aberta ' + haDias(i.startDateTime) + "</div></td>" +
                 "<td><div>" + esc(etapa) + "</div>" + (quem ? '<div class="vh-t-sub">' + esc(quem) + "</div>" : "") + "</td>" +
                 '<td><span class="vh-st ' + st[1] + '">' + st[0] + "</span></td>" +
@@ -482,6 +492,182 @@
         "</section>";
     }
 
+    // ---------- Detalhe da solicitação (painel lateral) ----------
+
+    var detalhe = null;
+    var focoAnterior = null;
+
+    function dataHora(iso) {
+        var t = tempo(iso);
+        if (isNaN(t)) {
+            return "—";
+        }
+        var d = new Date(t);
+        return d.toLocaleDateString("pt-BR") + " " + d.toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" });
+    }
+
+    function diaHora(iso) {
+        var t = tempo(iso);
+        if (isNaN(t)) {
+            return "—";
+        }
+        var d = new Date(t);
+        return d.toLocaleDateString("pt-BR", { day: "2-digit", month: "2-digit" }) + " " +
+            d.toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" });
+    }
+
+    function duracao(ini, fim) {
+        var ms = tempo(fim) - tempo(ini);
+        if (isNaN(ms) || ms < 0) {
+            return "—";
+        }
+        var min = Math.round(ms / 60000);
+        if (min < 60) {
+            return plural(Math.max(1, min), "minuto", "minutos");
+        }
+        var h = Math.round(min / 60);
+        if (h < 48) {
+            return plural(h, "hora", "horas");
+        }
+        return plural(Math.round(h / 24), "dia", "dias");
+    }
+
+    function maiuscula(t) {
+        return t ? t.charAt(0).toUpperCase() + t.slice(1) : t;
+    }
+
+    function htmlDetalhe(i) {
+        var st;
+        if (!i.active) {
+            st = i.flowResult === "cancel" ? "cancelada" : "concluida";
+        } else {
+            var comigo = (dados.tarefas || []).some(function (t) {
+                return t.instance && (t.instance.id === i.id || t.instance.masterInstanceId === i.id);
+            });
+            var atrasada = (i.instanceTasks || []).some(function (x) { return x.active && x.onTime === false; });
+            st = comigo ? "comigo" : atrasada ? "atrasada" : "aguardando";
+        }
+        var tarefas = (i.instanceTasks || []).slice().sort(function (a, b) {
+            return tempo(a.startDateTime) - tempo(b.startDateTime);
+        });
+        var atual = tarefas.filter(function (x) { return x.active; })[0];
+        var pAtual = atual ? partesTarefa(atual.task && atual.task.name) : null;
+
+        var resumo, infos;
+        if (i.active) {
+            resumo = "Aberta " + haDias(i.startDateTime) + (pAtual && pAtual.raia ? " · com " + pAtual.raia : "");
+            infos = [
+                ["Solicitante", i.requester && i.requester.name],
+                ["Aberta em", dataHora(i.startDateTime)],
+                ["Etapa atual", pAtual ? pAtual.etapa : "—"],
+                ["Prazo da etapa", atual ? maiuscula(textoPrazo(atual.expectedEndDateTime)) : "—"]
+            ];
+        } else {
+            resumo = (st === "cancelada" ? "Cancelada em " : "Finalizada em ") + dataHora(i.endDateTime);
+            infos = [
+                ["Solicitante", i.requester && i.requester.name],
+                ["Aberta em", dataHora(i.startDateTime)],
+                [st === "cancelada" ? "Cancelada em" : "Concluída em", dataHora(i.endDateTime)],
+                ["Duração", duracao(i.startDateTime, i.endDateTime)]
+            ];
+        }
+
+        var linhaTempo = tarefas.map(function (x, k) {
+            var p = partesTarefa(x.task && x.task.name);
+            var ultimo = k === tarefas.length - 1;
+            var sub, data;
+            if (x.active) {
+                sub = (st === "comigo" ? "Com você " : (p.raia ? "Com " + p.raia + " " : "Nesta etapa ")) + haDias(x.startDateTime);
+                data = "desde " + diaHora(x.startDateTime).split(" ")[0];
+            } else {
+                var quem = x.executor && x.executor.name;
+                sub = (x.result || "Concluída") + (quem ? " por " + quem : "") + (x.onTime === false ? " · fora do prazo" : " · no prazo");
+                data = diaHora(x.endDateTime);
+            }
+            return '<li class="vhd-passo' + (x.active ? " vhd-atual" : "") + (ultimo ? " vhd-ultimo" : "") + '">' +
+                '<span class="vhd-dot" aria-hidden="true">' + (x.active ? "•" : "✓") + "</span>" +
+                '<div><div class="vhd-p-tit"><span>' + esc(p.etapa || "Tarefa") + "</span>" +
+                    (x.active && x.onTime === false ? '<span class="vh-badge-atraso">ATRASADA</span>' : "") + "</div>" +
+                '<div class="vhd-p-sub">' + esc(sub) + "</div></div>" +
+                '<span class="vhd-p-data">' + esc(data) + "</span>" +
+            "</li>";
+        }).join("");
+
+        var link = esc(i.reportLink || "/report/my");
+        var stx = STATUS[st];
+        return '<div class="vhd-fundo" data-fechar="1"></div>' +
+            '<aside class="vhd-painel" role="dialog" aria-modal="true" aria-labelledby="vhd-titulo">' +
+                '<header class="vhd-topo">' +
+                    '<img class="vhd-ast" src="' + CFG.asterisco + '" alt="" aria-hidden="true">' +
+                    '<div class="vhd-linha1"><span class="vhd-prot">Solicitação #' + esc(i.id) + "</span>" +
+                    '<button type="button" class="vhd-fechar" data-fechar="1" aria-label="Fechar">✕</button></div>' +
+                    '<h2 id="vhd-titulo">' + esc(limparNome(i.requestName)) + "</h2>" +
+                    '<div class="vhd-status"><span class="vh-st ' + stx[1] + '">' + stx[0] + "</span><span>" + esc(resumo) + "</span></div>" +
+                    '<div class="vhd-acoes"><a class="vhd-btn-pri" href="' + link + '">Ver detalhamento completo ↗</a>' +
+                    '<button type="button" class="vhd-btn-sec" data-copiar="' + link + '">Copiar link</button></div>' +
+                "</header>" +
+                '<div class="vhd-corpo">' +
+                    '<dl class="vhd-infos">' + infos.map(function (f) {
+                        return "<div><dt>" + esc(f[0]) + "</dt><dd>" + esc(f[1] || "—") + "</dd></div>";
+                    }).join("") + "</dl>" +
+                    "<section><h3>Linha do tempo das etapas</h3>" +
+                    (linhaTempo ? '<ol class="vhd-tempo">' + linhaTempo + "</ol>" : '<p class="vh-vazio">As etapas não vieram nesta consulta.</p>') +
+                    "</section>" +
+                    '<p class="vhd-nota">Campos do formulário, anexos e marcos ficam no <a href="' + link + '">detalhamento completo</a>.</p>' +
+                "</div>" +
+            "</aside>";
+    }
+
+    function abrirDetalhe(id) {
+        var i = (dados.minhas || []).filter(function (x) { return String(x.id) === String(id); })[0];
+        if (!i) {
+            return false;
+        }
+        focoAnterior = document.activeElement;
+        if (!detalhe) {
+            detalhe = document.createElement("div");
+            detalhe.id = CFG.id + "-detalhe";
+            document.body.appendChild(detalhe);
+            detalhe.addEventListener("click", function (e) {
+                var c = e.target.closest("[data-copiar]");
+                if (c) {
+                    var url = new URL(c.getAttribute("data-copiar"), location.href).href;
+                    (navigator.clipboard ? navigator.clipboard.writeText(url) : Promise.reject()).then(function () {
+                        c.textContent = "Link copiado";
+                    }, function () {
+                        c.textContent = "Não foi possível copiar";
+                    });
+                    return;
+                }
+                if (e.target.closest("[data-fechar]")) {
+                    fecharDetalhe();
+                }
+            });
+            document.addEventListener("keydown", function (e) {
+                if (e.key === "Escape" && detalhe && detalhe.classList.contains("vhd-aberto")) {
+                    fecharDetalhe();
+                }
+            });
+        }
+        detalhe.innerHTML = htmlDetalhe(i);
+        detalhe.classList.add("vhd-aberto");
+        document.documentElement.style.overflow = "hidden";
+        var f = detalhe.querySelector(".vhd-fechar");
+        if (f) {
+            f.focus();
+        }
+        return true;
+    }
+
+    function fecharDetalhe() {
+        detalhe.classList.remove("vhd-aberto");
+        detalhe.innerHTML = "";
+        document.documentElement.style.overflow = "";
+        if (focoAnterior && focoAnterior.focus) {
+            focoAnterior.focus();
+        }
+    }
+
     function renderizar() {
         var c = calcular();
         painel.innerHTML = htmlCabecalho(c) +
@@ -499,6 +685,7 @@
             return;
         }
         var P = "#" + CFG.id;
+        var D = "#" + CFG.id + "-detalhe";
         var SOMBRA = "0 1px 2px rgba(29,25,52,.06),0 14px 34px rgba(29,25,52,.12)";
         var s = document.createElement("style");
         s.id = CFG.id + "-css";
@@ -599,6 +786,52 @@
             P + " .vh-card," + P + " .vh-box," + P + " .vh-rapido{transition:transform .2s ease,box-shadow .2s ease}",
             P + " .vh-card:hover{transform:translateY(-3px)}",
             P + " .vh-box:hover{transform:translateY(-2px);box-shadow:0 2px 4px rgba(29,25,52,.06),0 18px 40px rgba(29,25,52,.16)}",
+            // Detalhe (painel lateral)
+            D + "{position:fixed;inset:0;z-index:2000;display:none;font-family:inherit;color:#1d1934}",
+            D + ".vhd-aberto{display:block}",
+            D + " *{box-sizing:border-box}",
+            D + " h2," + D + " h3," + D + " p," + D + " dl," + D + " dd," + D + " ol{margin:0;padding:0}",
+            D + " .vhd-fundo{position:absolute;inset:0;background:rgba(29,25,52,.55);backdrop-filter:blur(3px);-webkit-backdrop-filter:blur(3px)}",
+            D + " .vhd-painel{position:absolute;top:0;right:0;width:600px;max-width:100vw;height:100%;background:#fff;box-shadow:-24px 0 60px rgba(0,0,0,.35);display:flex;flex-direction:column;animation:vhdEntra .25s ease}",
+            "@keyframes vhdEntra{from{transform:translateX(40px);opacity:0}to{transform:none;opacity:1}}",
+            D + " .vhd-topo{position:relative;overflow:hidden;background:#1d1934;color:#fff;padding:24px 28px 26px;display:flex;flex-direction:column;gap:12px}",
+            D + " .vhd-ast{position:absolute;width:220px;height:220px;right:-50px;top:-40px;opacity:.12;pointer-events:none}",
+            D + " .vhd-linha1{position:relative;display:flex;justify-content:space-between;align-items:center}",
+            D + " .vhd-prot{font-size:12px;font-weight:600;letter-spacing:.08em;text-transform:uppercase;color:#fec53e}",
+            D + " .vhd-fechar{width:36px;height:36px;border-radius:10px;border:1px solid rgba(255,255,255,.25);background:rgba(255,255,255,.08);color:#fff;font-size:16px;cursor:pointer}",
+            D + " h2{position:relative;font-size:24px;font-weight:700;line-height:1.25;color:#fff}",
+            D + " .vhd-status{position:relative;display:flex;flex-wrap:wrap;gap:8px;align-items:center;font-size:13px;color:#c9c6e0}",
+            D + " .vhd-acoes{position:relative;display:flex;flex-wrap:wrap;gap:8px;margin-top:2px}",
+            D + " .vhd-btn-pri," + D + " .vhd-btn-sec{display:inline-flex;align-items:center;min-height:38px;padding:0 14px;border-radius:10px;font-family:inherit;font-size:13px;font-weight:600;text-decoration:none;cursor:pointer}",
+            D + " .vhd-btn-pri{background:#fec53e;color:#1d1934;border:0}",
+            D + " .vhd-btn-pri:hover{color:#1d1934;text-decoration:none;filter:brightness(.97)}",
+            D + " .vhd-btn-sec{background:transparent;color:#fff;border:1px solid rgba(255,255,255,.3)}",
+            D + " .vhd-corpo{flex:1;overflow:auto;padding:22px 28px;display:flex;flex-direction:column;gap:22px}",
+            D + " .vhd-infos{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px 20px;padding-bottom:20px;border-bottom:1px solid #eeecf4}",
+            D + " dt{font-size:12px;color:#5d5878;margin-bottom:3px}",
+            D + " dd{font-size:14px;font-weight:600}",
+            D + " h3{font-size:16px;font-weight:700;margin-bottom:12px}",
+            D + " .vhd-tempo{list-style:none}",
+            D + " .vhd-passo{position:relative;display:grid;grid-template-columns:28px minmax(0,1fr) auto;gap:12px;padding-bottom:18px}",
+            D + " .vhd-passo:not(.vhd-ultimo)::before{content:'';position:absolute;left:13px;top:32px;bottom:2px;width:2px;background:#1d1934}",
+            D + " .vhd-atual:not(.vhd-ultimo)::before{background:#e4e2ee}",
+            D + " .vhd-dot{display:flex;align-items:center;justify-content:center;width:28px;height:28px;border-radius:50%;font-size:13px;font-weight:700;background:#1d1934;color:#fec53e}",
+            D + " .vhd-atual .vhd-dot{background:#fec53e;color:#1d1934;box-shadow:0 0 0 5px rgba(254,197,62,.25)}",
+            D + " .vhd-p-tit{display:flex;flex-wrap:wrap;gap:8px;align-items:center;font-size:14px;font-weight:600}",
+            D + " .vhd-p-sub{font-size:13px;color:#5d5878;margin-top:3px}",
+            D + " .vhd-p-data{font-size:12px;color:#5d5878;white-space:nowrap;padding-top:3px}",
+            D + " .vh-st{display:inline-block;font-size:12px;font-weight:700;border-radius:999px;padding:5px 12px;white-space:nowrap}",
+            D + " .vh-st-comigo{background:#fff1c7;color:#6b4e00}",
+            D + " .vh-st-aguardando{background:#ecebf8;color:#3b3480}",
+            D + " .vh-st-atrasada{background:#fde3e1;color:#a8211a}",
+            D + " .vh-st-concluida{background:#e3f2e7;color:#1e6b34}",
+            D + " .vh-st-cancelada{background:#efedf5;color:#5d5878}",
+            D + " .vh-badge-atraso{font-size:11px;font-weight:700;color:#fff;background:#c8302a;border-radius:999px;padding:2px 8px}",
+            D + " .vh-vazio{font-size:13px;color:#5d5878}",
+            D + " .vhd-nota{margin-top:auto;padding:12px 14px;border-radius:12px;background:#f6f5fa;font-size:13px;color:#5d5878}",
+            D + " .vhd-nota a{font-weight:600;color:#3b3480}",
+            D + " button:focus-visible," + D + " a:focus-visible{outline:2px solid #fec53e;outline-offset:2px}",
+            "@media (prefers-reduced-motion:reduce){" + D + " .vhd-painel{animation:none}}",
             "@media (max-width:700px){" + P + " .vh-hero{padding:24px 20px 48px}" + P + " .vh-corpo{padding:0}}",
             "@media (prefers-reduced-motion:reduce){" + P + " .vh-card," + P + " .vh-box," + P + " .vh-rapido{transition:none}" + P + " .vh-card:hover," + P + " .vh-box:hover{transform:none}}"
         ].join("\n");
@@ -649,6 +882,13 @@
 
     function ligarEventos() {
         painel.addEventListener("click", function (e) {
+            var lnk = e.target.closest("[data-inst]");
+            if (lnk && !(e.ctrlKey || e.metaKey || e.shiftKey || e.button === 1)) {
+                if (abrirDetalhe(lnk.getAttribute("data-inst"))) {
+                    e.preventDefault();
+                }
+                return;
+            }
             var b = e.target.closest("[data-periodo],[data-atraso],[data-aba],[data-buscar],[data-catalogo]");
             if (!b) {
                 return;
