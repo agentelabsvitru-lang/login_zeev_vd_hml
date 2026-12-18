@@ -1,6 +1,6 @@
-// Painel Vitru na tela "Iniciar aplicativos" do Zeev (v2.3 - solicitações, pendências e detalhe)
+// Painel Vitru na tela "Iniciar aplicativos" do Zeev (v2.4 - solicitações, pendências e detalhe)
 // Carregar em Configurar > Personalização > Código customizado:
-// <script src="https://agentelabsvitru-lang.github.io/login_zeev_vd_hml/painel-vitru-home.js?v=9" defer></script>
+// <script src="https://agentelabsvitru-lang.github.io/login_zeev_vd_hml/painel-vitru-home.js?v=11" defer></script>
 // Não carregar junto com tela-inicial-v2.js, tela-inicial-amigavel.js ou painel-tela-inicial.js:
 // eles reescrevem a mesma tela.
 (function () {
@@ -68,14 +68,14 @@
     }
 
     function carregar() {
-        var chave = CFG.id + ":dados:v3";
+        var chave = CFG.id + ":dados:v4";
         try {
             var c = JSON.parse(sessionStorage.getItem(chave) || "null");
             if (c && Date.now() - c.em < CFG.cacheMs) {
                 return Promise.resolve(c);
             }
         } catch (e) { /* sem cache */ }
-        return Promise.all([buscarTudo("/api/2/assignments"), buscarTudo("/api/2/instances?showPendingInstanceTasks=true&showFinishedInstanceTasks=true")]).then(function (r) {
+        return Promise.all([buscarTudo("/api/2/assignments"), buscarTudo("/api/2/instances?showPendingInstanceTasks=true")]).then(function (r) {
             var d = { em: Date.now(), tarefas: r[0], minhas: r[1] };
             try {
                 sessionStorage.setItem(chave, JSON.stringify(d));
@@ -496,6 +496,7 @@
 
     var detalhe = null;
     var focoAnterior = null;
+    var completos = {};
 
     function dataHora(iso) {
         var t = tempo(iso);
@@ -536,7 +537,7 @@
         return t ? t.charAt(0).toUpperCase() + t.slice(1) : t;
     }
 
-    function htmlDetalhe(i) {
+    function htmlDetalhe(i, carregando) {
         var st;
         if (!i.active) {
             st = i.flowResult === "cancel" ? "cancelada" : "concluida";
@@ -611,7 +612,9 @@
                         return "<div><dt>" + esc(f[0]) + "</dt><dd>" + esc(f[1] || "—") + "</dd></div>";
                     }).join("") + "</dl>" +
                     "<section><h3>Linha do tempo das etapas</h3>" +
-                    (linhaTempo ? '<ol class="vhd-tempo">' + linhaTempo + "</ol>" : '<p class="vh-vazio">As etapas não vieram nesta consulta.</p>') +
+                    (linhaTempo ? '<ol class="vhd-tempo">' + linhaTempo + "</ol>" : "") +
+                    (carregando ? '<p class="vh-vazio">Carregando as etapas concluídas…</p>'
+                        : (linhaTempo ? "" : '<p class="vh-vazio">Nenhuma etapa registrada para esta solicitação.</p>')) +
                     "</section>" +
                     '<p class="vhd-nota">Campos do formulário, anexos e marcos ficam no <a href="' + link + '">detalhamento completo</a>.</p>' +
                 "</div>" +
@@ -649,8 +652,32 @@
                 }
             });
         }
-        detalhe.innerHTML = htmlDetalhe(i);
+        detalhe.setAttribute("data-id", String(i.id));
+        detalhe.innerHTML = htmlDetalhe(completos[i.id] || i, !completos[i.id]);
         detalhe.classList.add("vhd-aberto");
+        if (!completos[i.id]) {
+            // A API só traz as etapas finalizadas em consultas de até 30 registros: busca esta solicitação sozinha
+            buscar("/api/2/instances?instanceId=" + encodeURIComponent(i.id) +
+                "&showPendingInstanceTasks=true&showFinishedInstanceTasks=true&pageNumber=1&recordsPerPage=1")
+                .then(function (r) {
+                    var full = Array.isArray(r) && r[0] && String(r[0].id) === String(i.id) ? r[0] : null;
+                    completos[i.id] = full || i;
+                    if (detalhe.classList.contains("vhd-aberto") && detalhe.getAttribute("data-id") === String(i.id)) {
+                        detalhe.innerHTML = htmlDetalhe(completos[i.id], false);
+                        var f2 = detalhe.querySelector(".vhd-fechar");
+                        if (f2) {
+                            f2.focus();
+                        }
+                    }
+                })
+                .catch(function (e) {
+                    console.warn("[vitru-home] falha ao carregar etapas da solicitação", e);
+                    completos[i.id] = i;
+                    if (detalhe.getAttribute("data-id") === String(i.id)) {
+                        detalhe.innerHTML = htmlDetalhe(i, false);
+                    }
+                });
+        }
         document.documentElement.style.overflow = "hidden";
         var f = detalhe.querySelector(".vhd-fechar");
         if (f) {
