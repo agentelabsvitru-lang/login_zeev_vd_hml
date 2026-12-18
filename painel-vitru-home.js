@@ -1,6 +1,6 @@
-// Painel Vitru na tela "Iniciar aplicativos" do Zeev (v2.0 - solicitações e pendências)
+// Painel Vitru na tela "Iniciar aplicativos" do Zeev (v2.1 - solicitações e pendências)
 // Carregar em Configurar > Personalização > Código customizado:
-// <script src="https://agentelabsvitru-lang.github.io/login_zeev_vd_hml/painel-vitru-home.js?v=6" defer></script>
+// <script src="https://agentelabsvitru-lang.github.io/login_zeev_vd_hml/painel-vitru-home.js?v=7" defer></script>
 // Não carregar junto com tela-inicial-v2.js, tela-inicial-amigavel.js ou painel-tela-inicial.js:
 // eles reescrevem a mesma tela.
 (function () {
@@ -24,11 +24,7 @@
         itensPendencias: 3,
         itensRapidos: 5,
         diasMaisUsados: 90,
-        larguraTotal: true,       // libera a coluna estreita em que o Zeev centraliza a lista
-        // Seletor CSS que identifica um card de serviço marcado como favorito no catálogo.
-        // Preencher depois de inspecionar o catálogo (ex.: ".card .fa-star.active").
-        // Vazio: "Abrir rapidamente" mostra os serviços mais usados.
-        seletorFavorito: ""
+        larguraTotal: true        // libera a coluna estreita em que o Zeev centraliza a lista
     };
     var DIA = 86400000;
     var estado = { periodo: 30, app: "todos", soAtraso: false, aba: "todas" };
@@ -118,7 +114,7 @@
     }
 
     function normalizar(n) {
-        return limparNome(n).toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/\s+/g, " ");
+        return String(n || "").replace(/\s*-?\s*v\.?\s*\d+\s*$/i, "").trim().toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/\s+/g, " ");
     }
 
     function nomeApp(t) {
@@ -153,75 +149,59 @@
         return "vence em " + dif + " dias";
     }
 
-    // ---------- Catálogo do Zeev (links e favoritos) ----------
+    // ---------- Catálogo do Zeev (links) ----------
 
-    function linksCatalogo() {
-        var mapa = {};
+    // Procura no catálogo um link cujo texto comece pelo nome do serviço
+    function linkCatalogo(nome) {
+        var alvo = normalizar(nome);
         var raiz = document.getElementById("crudList") || document;
-        Array.prototype.forEach.call(raiz.querySelectorAll("a[href]"), function (a) {
+        var achado = Array.prototype.find.call(raiz.querySelectorAll("a[href]"), function (a) {
             if (painel && painel.contains(a)) {
-                return;
+                return false;
             }
-            var titulo = a.querySelector("h1,h2,h3,h4,h5,strong,b,.card-title") || a;
-            var nome = normalizar((titulo.textContent || "").split("\n")[0]);
-            if (nome && !mapa[nome]) {
-                mapa[nome] = { href: a.getAttribute("href"), el: a };
-            }
+            var href = a.getAttribute("href") || "";
+            return href && href !== "#" && normalizar(a.textContent).indexOf(alvo) === 0;
         });
-        return mapa;
+        return achado ? achado.getAttribute("href") : null;
     }
 
-    function favoritosCatalogo(mapa) {
-        if (!CFG.seletorFavorito) {
-            return [];
-        }
-        var marcados = Array.prototype.slice.call(document.querySelectorAll(CFG.seletorFavorito));
-        var nomes = [];
-        Object.keys(mapa).forEach(function (n) {
-            var el = mapa[n].el;
-            var card = el.closest("[class*=card]") || el;
-            if (marcados.some(function (m) { return card.contains(m); })) {
-                nomes.push({ nome: (el.querySelector("h1,h2,h3,h4,h5,strong,b,.card-title") || el).textContent.trim(), href: mapa[n].href });
-            }
-        });
-        return nomes;
-    }
-
-    function abrirRapidamente(minhas) {
-        var mapa = linksCatalogo();
-        var fav = favoritosCatalogo(mapa).slice(0, CFG.itensRapidos);
-        if (fav.length) {
-            return { titulo: "Seus favoritos", itens: fav };
-        }
-        var limite = Date.now() - CFG.diasMaisUsados * DIA;
-        var cont = {};
-        minhas.forEach(function (i) {
-            if (tempo(i.startDateTime) >= limite) {
-                var n = limparNome(i.requestName);
-                if (n) {
-                    cont[n] = (cont[n] || 0) + 1;
+    function maisUsados(minhas) {
+        function contar(desde) {
+            var cont = {};
+            minhas.forEach(function (i) {
+                if (!desde || tempo(i.startDateTime) >= desde) {
+                    var n = limparNome(i.requestName);
+                    if (n) {
+                        cont[n] = (cont[n] || 0) + 1;
+                    }
                 }
-            }
-        });
-        var itens = Object.keys(cont).sort(function (a, b) { return cont[b] - cont[a]; })
-            .map(function (n) {
-                var l = mapa[normalizar(n)];
-                return l ? { nome: n, href: l.href } : null;
-            })
-            .filter(Boolean)
-            .slice(0, CFG.itensRapidos);
-        return { titulo: "Os serviços que você mais abre", itens: itens };
+            });
+            return cont;
+        }
+        var cont = contar(Date.now() - CFG.diasMaisUsados * DIA);
+        if (!Object.keys(cont).length) {
+            cont = contar(null);
+        }
+        return Object.keys(cont).sort(function (a, b) { return cont[b] - cont[a] || a.localeCompare(b); })
+            .slice(0, CFG.itensRapidos)
+            .map(function (n) { return { nome: n, href: linkCatalogo(n) }; });
     }
 
-    function abrirFavoritosZeev() {
-        var alvo = Array.prototype.find.call(document.querySelectorAll("button, a, label, span"), function (e) {
-            return !painel.contains(e) && /^\W*favoritos\s*$/i.test(e.textContent || "");
+    // Sem link no catálogo: usa a busca do próprio Zeev
+    function buscarNoCatalogo(nome) {
+        var campo = Array.prototype.find.call(document.querySelectorAll("input[type=search], input[type=text]"), function (e) {
+            return !painel.contains(e) && /buscar|pesquis|search/i.test((e.placeholder || "") + (e.name || "") + (e.id || ""));
         });
+        var alvo = campo || painel.nextElementSibling;
+        if (campo) {
+            campo.value = nome;
+            ["input", "keyup", "change"].forEach(function (t) {
+                campo.dispatchEvent(new Event(t, { bubbles: true }));
+            });
+            campo.focus();
+        }
         if (alvo) {
-            alvo.click();
             alvo.scrollIntoView({ behavior: "smooth", block: "center" });
-        } else {
-            painel.nextElementSibling && painel.nextElementSibling.scrollIntoView({ behavior: "smooth" });
         }
     }
 
@@ -321,7 +301,7 @@
             pendencias: pendencias,
             linhas: linhasAba,
             contAbas: contAbas,
-            rapidos: abrirRapidamente(minhas),
+            rapidos: maisUsados(minhas),
             opcoesApp: Object.keys(nomesApps).sort()
         };
     }
@@ -470,14 +450,16 @@
     }
 
     function htmlRapidos(c) {
-        var r = c.rapidos;
-        var itens = r.itens.map(function (x) {
-            return '<a class="vh-rapido" href="' + esc(x.href) + '"><span>' + esc(x.nome) + '</span><span aria-hidden="true">→</span></a>';
+        var itens = c.rapidos.map(function (x) {
+            var miolo = "<span>" + esc(x.nome) + '</span><span aria-hidden="true">→</span>';
+            return x.href
+                ? '<a class="vh-rapido" href="' + esc(x.href) + '">' + miolo + "</a>"
+                : '<button type="button" class="vh-rapido" data-buscar="' + esc(x.nome) + '">' + miolo + "</button>";
         }).join("");
         return '<section class="vh-box vh-box-rapidos">' +
-            "<div><h3>Abrir rapidamente</h3>" + (itens ? '<p class="vh-t-sub">' + r.titulo + "</p>" : "") + "</div>" +
-            (itens || '<p class="vh-vazio">Marque serviços com ☆ no catálogo para vê-los aqui.</p>') +
-            '<button type="button" class="vh-link vh-rodape vh-fav" data-favoritos="1">☆ Gerenciar favoritos</button>' +
+            '<div><h3>Abrir rapidamente</h3><p class="vh-t-sub">Os serviços que você mais abre</p></div>' +
+            (itens || '<p class="vh-vazio">Os serviços que você abrir vão aparecer aqui.</p>') +
+            '<button type="button" class="vh-link vh-rodape" data-catalogo="1">Ver todos os aplicativos ↓</button>' +
         "</section>";
     }
 
@@ -589,7 +571,7 @@
             P + " .vh-btn:hover{background:var(--vh-roxo);color:#fff;text-decoration:none}",
             // Abrir rapidamente
             P + " .vh-box-rapidos{flex:1}",
-            P + " .vh-rapido{display:flex;justify-content:space-between;align-items:center;min-height:48px;padding:0 16px;border:1px solid #d8d5e6;border-radius:12px;color:var(--vh-navy);font-weight:600;font-size:14px;text-decoration:none}",
+            P + " .vh-rapido{width:100%;background:#fff;font-family:inherit;cursor:pointer;text-align:left;display:flex;justify-content:space-between;align-items:center;min-height:48px;padding:0 16px;border:1px solid #d8d5e6;border-radius:12px;color:var(--vh-navy);font-weight:600;font-size:14px;text-decoration:none}",
             P + " .vh-rapido:hover{border-color:var(--vh-roxo);color:var(--vh-navy);text-decoration:none;background:#faf9fc}",
             // Estados
             P + " .vh-carregando{padding:24px 32px;border-radius:20px;background:var(--vh-navy);color:var(--vh-claro);font-size:14px}",
@@ -648,12 +630,18 @@
 
     function ligarEventos() {
         painel.addEventListener("click", function (e) {
-            var b = e.target.closest("[data-periodo],[data-atraso],[data-aba],[data-favoritos]");
+            var b = e.target.closest("[data-periodo],[data-atraso],[data-aba],[data-buscar],[data-catalogo]");
             if (!b) {
                 return;
             }
-            if (b.hasAttribute("data-favoritos")) {
-                abrirFavoritosZeev();
+            if (b.hasAttribute("data-buscar")) {
+                buscarNoCatalogo(b.getAttribute("data-buscar"));
+                return;
+            }
+            if (b.hasAttribute("data-catalogo")) {
+                if (painel.nextElementSibling) {
+                    painel.nextElementSibling.scrollIntoView({ behavior: "smooth" });
+                }
                 return;
             }
             var seletor;
@@ -708,8 +696,8 @@
             dados = d;
             var c = renderizar();
             titulo.classList.add("vh-oculto");
-            // O catálogo pode terminar de carregar depois: refaz "Abrir rapidamente" com os links
-            if (!c.rapidos.itens.length) {
+            // O catálogo pode terminar de carregar depois: refaz para pegar os links dos serviços
+            if (c.rapidos.some(function (x) { return !x.href; })) {
                 setTimeout(renderizar, 1500);
             }
         }).catch(function (e) {
