@@ -1,6 +1,6 @@
-// Painel Vitru na tela "Iniciar aplicativos" do Zeev (v1.1)
+// Painel Vitru na tela "Iniciar aplicativos" do Zeev (v2.0 - solicitações e pendências)
 // Carregar em Configurar > Personalização > Código customizado:
-// <script src="https://agentelabsvitru-lang.github.io/login_zeev_vd_hml/painel-vitru-home.js?v=5" defer></script>
+// <script src="https://agentelabsvitru-lang.github.io/login_zeev_vd_hml/painel-vitru-home.js?v=6" defer></script>
 // Não carregar junto com tela-inicial-v2.js, tela-inicial-amigavel.js ou painel-tela-inicial.js:
 // eles reescrevem a mesma tela.
 (function () {
@@ -9,10 +9,10 @@
     if (!/^\/my\/services/i.test(location.pathname)) {
         return;
     }
-    if (window.__vitruHomeV1) {
+    if (window.__vitruHomeV2) {
         return;
     }
-    window.__vitruHomeV1 = true;
+    window.__vitruHomeV2 = true;
 
     var CFG = {
         id: "vitru-home",
@@ -20,11 +20,18 @@
         maxPaginas: 10,
         porPagina: 100,
         cacheMs: 2 * 60 * 1000,   // evita refazer as chamadas a cada volta para a home
-        itensFila: 5,
-        larguraTotal: true        // libera a coluna estreita em que o Zeev centraliza a lista
+        linhasTabela: 8,
+        itensPendencias: 3,
+        itensRapidos: 5,
+        diasMaisUsados: 90,
+        larguraTotal: true,       // libera a coluna estreita em que o Zeev centraliza a lista
+        // Seletor CSS que identifica um card de serviço marcado como favorito no catálogo.
+        // Preencher depois de inspecionar o catálogo (ex.: ".card .fa-star.active").
+        // Vazio: "Abrir rapidamente" mostra os serviços mais usados.
+        seletorFavorito: ""
     };
     var DIA = 86400000;
-    var estado = { periodo: 30, app: "todos", soAtraso: false };
+    var estado = { periodo: 30, app: "todos", soAtraso: false, aba: "todas" };
     var dados = null;
     var painel = null;
     var nomeUsuario = "";
@@ -64,7 +71,7 @@
     }
 
     function carregar() {
-        var chave = CFG.id + ":dados";
+        var chave = CFG.id + ":dados:v2";
         try {
             var c = JSON.parse(sessionStorage.getItem(chave) || "null");
             if (c && Date.now() - c.em < CFG.cacheMs) {
@@ -88,29 +95,134 @@
         });
     }
 
+    function tempo(iso) {
+        return iso ? new Date(iso).getTime() : NaN;
+    }
+
     function diasDesde(iso) {
-        if (!iso) {
-            return 0;
-        }
-        return Math.max(0, Math.floor((Date.now() - new Date(iso).getTime()) / DIA));
-    }
-
-    function inicioTarefa(t) {
-        return t.startDateTime || t.creationDateTime || null;
-    }
-
-    function nomeApp(t) {
-        var n = t.requestName || (t.flow && t.flow.name) || "Outros";
-        return String(n).replace(/\s+v\.\s*\d+\s*$/i, "").trim();
-    }
-
-    function etapa(t) {
-        var partes = String(t.taskName || "").split(" - ");
-        return (partes[partes.length - 1] || "Tarefa").trim();
+        var t = tempo(iso);
+        return isNaN(t) ? 0 : Math.max(0, Math.floor((Date.now() - t) / DIA));
     }
 
     function plural(n, um, varios) {
         return n + " " + (n === 1 ? um : varios);
+    }
+
+    function haDias(iso) {
+        var d = diasDesde(iso);
+        return d === 0 ? "hoje" : "há " + plural(d, "dia", "dias");
+    }
+
+    function limparNome(n) {
+        return String(n || "").replace(/\s+v\.\s*\d+\s*$/i, "").trim();
+    }
+
+    function normalizar(n) {
+        return limparNome(n).toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/\s+/g, " ");
+    }
+
+    function nomeApp(t) {
+        return limparNome(t.requestName || (t.flow && t.flow.name) || "Outros");
+    }
+
+    // "Raia - Etapa": devolve as duas partes
+    function partesTarefa(nome) {
+        var p = String(nome || "").split(" - ");
+        return { etapa: (p[p.length - 1] || "").trim(), raia: p.length > 1 ? p.slice(0, -1).join(" - ").trim() : "" };
+    }
+
+    function textoPrazo(iso) {
+        var t = tempo(iso);
+        if (isNaN(t)) {
+            return "sem prazo";
+        }
+        var hoje = new Date();
+        hoje.setHours(0, 0, 0, 0);
+        var dia = new Date(t);
+        dia.setHours(0, 0, 0, 0);
+        var dif = Math.round((dia - hoje) / DIA);
+        if (dif < 0) {
+            return "venceu há " + plural(-dif, "dia", "dias");
+        }
+        if (dif === 0) {
+            return "vence hoje";
+        }
+        if (dif === 1) {
+            return "vence amanhã";
+        }
+        return "vence em " + dif + " dias";
+    }
+
+    // ---------- Catálogo do Zeev (links e favoritos) ----------
+
+    function linksCatalogo() {
+        var mapa = {};
+        var raiz = document.getElementById("crudList") || document;
+        Array.prototype.forEach.call(raiz.querySelectorAll("a[href]"), function (a) {
+            if (painel && painel.contains(a)) {
+                return;
+            }
+            var titulo = a.querySelector("h1,h2,h3,h4,h5,strong,b,.card-title") || a;
+            var nome = normalizar((titulo.textContent || "").split("\n")[0]);
+            if (nome && !mapa[nome]) {
+                mapa[nome] = { href: a.getAttribute("href"), el: a };
+            }
+        });
+        return mapa;
+    }
+
+    function favoritosCatalogo(mapa) {
+        if (!CFG.seletorFavorito) {
+            return [];
+        }
+        var marcados = Array.prototype.slice.call(document.querySelectorAll(CFG.seletorFavorito));
+        var nomes = [];
+        Object.keys(mapa).forEach(function (n) {
+            var el = mapa[n].el;
+            var card = el.closest("[class*=card]") || el;
+            if (marcados.some(function (m) { return card.contains(m); })) {
+                nomes.push({ nome: (el.querySelector("h1,h2,h3,h4,h5,strong,b,.card-title") || el).textContent.trim(), href: mapa[n].href });
+            }
+        });
+        return nomes;
+    }
+
+    function abrirRapidamente(minhas) {
+        var mapa = linksCatalogo();
+        var fav = favoritosCatalogo(mapa).slice(0, CFG.itensRapidos);
+        if (fav.length) {
+            return { titulo: "Seus favoritos", itens: fav };
+        }
+        var limite = Date.now() - CFG.diasMaisUsados * DIA;
+        var cont = {};
+        minhas.forEach(function (i) {
+            if (tempo(i.startDateTime) >= limite) {
+                var n = limparNome(i.requestName);
+                if (n) {
+                    cont[n] = (cont[n] || 0) + 1;
+                }
+            }
+        });
+        var itens = Object.keys(cont).sort(function (a, b) { return cont[b] - cont[a]; })
+            .map(function (n) {
+                var l = mapa[normalizar(n)];
+                return l ? { nome: n, href: l.href } : null;
+            })
+            .filter(Boolean)
+            .slice(0, CFG.itensRapidos);
+        return { titulo: "Os serviços que você mais abre", itens: itens };
+    }
+
+    function abrirFavoritosZeev() {
+        var alvo = Array.prototype.find.call(document.querySelectorAll("button, a, label, span"), function (e) {
+            return !painel.contains(e) && /^\W*favoritos\s*$/i.test(e.textContent || "");
+        });
+        if (alvo) {
+            alvo.click();
+            alvo.scrollIntoView({ behavior: "smooth", block: "center" });
+        } else {
+            painel.nextElementSibling && painel.nextElementSibling.scrollIntoView({ behavior: "smooth" });
+        }
     }
 
     // ---------- Cálculo ----------
@@ -123,7 +235,6 @@
         var idsAtivas = {};
         ativas.forEach(function (i) { idsAtivas[i.id] = true; });
 
-        // Solicitações que abri e que têm tarefa comigo (conta solicitação, não tarefa)
         var instComigo = {};
         todas.forEach(function (t) {
             if (!t.instance) {
@@ -140,17 +251,15 @@
 
         var limite = Date.now() - estado.periodo * DIA;
         var concluidas = minhas.filter(function (i) {
-            return !i.active && i.flowResult !== "cancel" && i.endDateTime &&
-                new Date(i.endDateTime).getTime() >= limite;
+            return !i.active && i.flowResult !== "cancel" && tempo(i.endDateTime) >= limite;
         }).length;
 
-        var doApp = todas.filter(function (t) {
-            return estado.app === "todos" || nomeApp(t) === estado.app;
-        });
+        var filtraApp = function (nome) { return estado.app === "todos" || nome === estado.app; };
+        var doApp = todas.filter(function (t) { return filtraApp(nomeApp(t)); });
         var atrasadas = doApp.filter(function (t) { return t.late; });
         var visiveis = estado.soAtraso ? atrasadas : doApp;
 
-        // Por aplicativo
+        // Tarefas por aplicativo
         var porApp = {};
         visiveis.forEach(function (t) {
             var n = nomeApp(t);
@@ -163,33 +272,41 @@
             return a;
         }).sort(function (a, b) { return b.total - a.total || b.atraso - a.atraso; });
 
-        // Idade
-        var faixas = [
-            { rot: "0-2 dias", min: 0, max: 2, ok: 0, atraso: 0 },
-            { rot: "3-7", min: 3, max: 7, ok: 0, atraso: 0 },
-            { rot: "8-15", min: 8, max: 15, ok: 0, atraso: 0 },
-            { rot: "16-30", min: 16, max: 30, ok: 0, atraso: 0 },
-            { rot: "+30", min: 31, max: Infinity, ok: 0, atraso: 0 }
-        ];
-        var mais15 = 0;
-        visiveis.forEach(function (t) {
-            var d = diasDesde(inicioTarefa(t));
-            if (d > 15) {
-                mais15++;
+        // Pendências: atrasadas mais vencidas primeiro, depois as que vencem antes
+        var pendencias = visiveis.slice().sort(function (a, b) {
+            if (!!a.late !== !!b.late) {
+                return a.late ? -1 : 1;
             }
-            for (var i = 0; i < faixas.length; i++) {
-                if (d >= faixas[i].min && d <= faixas[i].max) {
-                    faixas[i][t.late ? "atraso" : "ok"]++;
-                    break;
-                }
-            }
-        });
+            var ea = tempo(a.expirationDateTime), eb = tempo(b.expirationDateTime);
+            ea = isNaN(ea) ? Infinity : ea;
+            eb = isNaN(eb) ? Infinity : eb;
+            return ea - eb || tempo(a.startDateTime) - tempo(b.startDateTime);
+        }).slice(0, CFG.itensPendencias);
 
-        // Fila de ação: atrasadas mais antigas primeiro; sem atraso, as mais antigas
-        var base = atrasadas.length ? atrasadas : doApp;
-        var fila = base.slice().sort(function (a, b) {
-            return new Date(inicioTarefa(a) || 0) - new Date(inicioTarefa(b) || 0);
-        }).slice(0, CFG.itensFila);
+        // Solicitações recentes
+        var linhas = minhas.filter(function (i) { return filtraApp(limparNome(i.requestName)); })
+            .map(function (i) {
+                var st;
+                if (!i.active) {
+                    st = i.flowResult === "cancel" ? "cancelada" : "concluida";
+                } else if (instComigo[i.id]) {
+                    st = "comigo";
+                } else if ((i.instanceTasks || []).some(function (x) { return x.active && x.onTime === false; })) {
+                    st = "atrasada";
+                } else {
+                    st = "aguardando";
+                }
+                return { i: i, st: st };
+            })
+            .sort(function (a, b) { return tempo(b.i.startDateTime) - tempo(a.i.startDateTime); });
+
+        var grupo = { todas: null, comigo: ["comigo"], aguardando: ["aguardando", "atrasada"], concluidas: ["concluida", "cancelada"] };
+        var contAbas = {};
+        Object.keys(grupo).forEach(function (k) {
+            contAbas[k] = grupo[k] ? linhas.filter(function (l) { return grupo[k].indexOf(l.st) >= 0; }).length : linhas.length;
+        });
+        var linhasAba = (grupo[estado.aba] ? linhas.filter(function (l) { return grupo[estado.aba].indexOf(l.st) >= 0; }) : linhas)
+            .slice(0, CFG.linhasTabela);
 
         var nomesApps = {};
         todas.forEach(function (t) { nomesApps[nomeApp(t)] = true; });
@@ -201,10 +318,10 @@
             aguardando: aguardando,
             concluidas: concluidas,
             apps: apps,
-            faixas: faixas,
-            mais15: mais15,
-            fila: fila,
-            filaEhAtraso: atrasadas.length > 0,
+            pendencias: pendencias,
+            linhas: linhasAba,
+            contAbas: contAbas,
+            rapidos: abrirRapidamente(minhas),
             opcoesApp: Object.keys(nomesApps).sort()
         };
     }
@@ -216,16 +333,13 @@
         var resumo = c.atrasadas
             ? "Você tem <strong>" + plural(c.atrasadas, "tarefa em atraso", "tarefas em atraso") + "</strong>. Comece pelas mais antigas."
             : "Nenhuma tarefa em atraso.";
-
         var chips = [7, 30, 90].map(function (p) {
             return '<button type="button" class="vh-chip" data-periodo="' + p + '" aria-pressed="' + (estado.periodo === p) + '">' + p + " dias</button>";
         }).join("");
-
         var opcoes = '<option value="todos">Todos</option>' + c.opcoesApp.map(function (n) {
             return '<option value="' + esc(n) + '"' + (estado.app === n ? " selected" : "") + ">" + esc(n) + "</option>";
         }).join("");
-
-        var pOk = c.total ? (c.total - c.atrasadas) : 0;
+        var noPrazo = c.total - c.atrasadas;
 
         return '<section class="vh-hero">' +
             '<img class="vh-ast vh-ast-g" src="' + CFG.asterisco + '" alt="" aria-hidden="true">' +
@@ -248,7 +362,7 @@
                     '<span class="vh-c-rot">Tarefas pendentes comigo</span>' +
                     '<span class="vh-c-linha"><span class="vh-c-num">' + c.total + "</span>" +
                     (c.atrasadas ? '<span class="vh-c-alerta">' + c.atrasadas + " em atraso</span>" : "") + "</span>" +
-                    '<span class="vh-c-barra" aria-hidden="true"><i style="flex:' + pOk + '"></i><b style="flex:' + c.atrasadas + '"></b></span>' +
+                    '<span class="vh-c-barra" aria-hidden="true"><i style="flex:' + noPrazo + '"></i><b style="flex:' + c.atrasadas + '"></b></span>' +
                     '<span class="vh-c-sub">Abrir minhas tarefas →</span>' +
                 "</a>" +
                 '<a class="vh-card" href="/my/tasks">' +
@@ -270,6 +384,56 @@
         "</section>";
     }
 
+    var STATUS = {
+        comigo: ["Com você", "vh-st-comigo"],
+        aguardando: ["Aguardando", "vh-st-aguardando"],
+        atrasada: ["Prazo vencido", "vh-st-atrasada"],
+        concluida: ["Concluída", "vh-st-concluida"],
+        cancelada: ["Cancelada", "vh-st-cancelada"]
+    };
+
+    function htmlSolicitacoes(c) {
+        var abas = [["todas", "Todas"], ["comigo", "Com você"], ["aguardando", "Aguardando"], ["concluidas", "Concluídas"]].map(function (a) {
+            return '<button type="button" role="tab" class="vh-aba" data-aba="' + a[0] + '" aria-selected="' + (estado.aba === a[0]) + '">' +
+                a[1] + " <span>" + c.contAbas[a[0]] + "</span></button>";
+        }).join("");
+
+        var linhas = c.linhas.map(function (l) {
+            var i = l.i;
+            var link = esc(i.reportLink || "/report/my");
+            var atual = (i.instanceTasks || []).filter(function (x) { return x.active; })[0];
+            var etapa, quem;
+            if (!i.active) {
+                etapa = l.st === "cancelada" ? "Cancelada" : "Finalizada";
+                quem = (l.st === "cancelada" ? "Cancelada " : "Concluída ") + haDias(i.endDateTime);
+            } else if (atual) {
+                var p = partesTarefa(atual.task && atual.task.name);
+                etapa = p.etapa || "Em andamento";
+                quem = l.st === "comigo" ? "Com você " + haDias(atual.startDateTime)
+                    : (p.raia ? "Com " + p.raia + " " : "Nesta etapa ") + haDias(atual.startDateTime);
+            } else {
+                etapa = "Em andamento";
+                quem = "";
+            }
+            var st = STATUS[l.st];
+            return "<tr>" +
+                '<td class="vh-t-prot"><a href="' + link + '">#' + esc(i.id) + "</a></td>" +
+                '<td><a class="vh-t-serv" href="' + link + '">' + esc(limparNome(i.requestName)) + "</a>" +
+                    '<div class="vh-t-sub">Aberta ' + haDias(i.startDateTime) + "</div></td>" +
+                "<td><div>" + esc(etapa) + "</div>" + (quem ? '<div class="vh-t-sub">' + esc(quem) + "</div>" : "") + "</td>" +
+                '<td><span class="vh-st ' + st[1] + '">' + st[0] + "</span></td>" +
+            "</tr>";
+        }).join("");
+
+        return '<section class="vh-box">' +
+            '<div class="vh-box-topo"><h3>Minhas solicitações recentes</h3><a class="vh-link" href="/report/my">Ver todas →</a></div>' +
+            '<div class="vh-abas" role="tablist" aria-label="Filtrar solicitações">' + abas + "</div>" +
+            (linhas
+                ? '<div class="vh-tabela-box"><table class="vh-tabela"><thead><tr><th>Protocolo</th><th>Serviço</th><th>Etapa atual</th><th>Status</th></tr></thead><tbody>' + linhas + "</tbody></table></div>"
+                : '<p class="vh-vazio">Nenhuma solicitação neste filtro.</p>') +
+        "</section>";
+    }
+
     function htmlApps(c) {
         var max = c.apps.length ? c.apps[0].total : 1;
         var linhas = c.apps.map(function (a) {
@@ -281,62 +445,50 @@
                 '<span class="vh-val">' + a.total + "</span>" +
             "</div>";
         }).join("");
-        return '<section class="vh-box vh-box-apps">' +
+        return '<section class="vh-box">' +
             '<div class="vh-box-topo"><h3>Minhas tarefas por aplicativo</h3>' +
             '<span class="vh-leg"><span><i class="vh-cor-ok"></i>No prazo</span><span><i class="vh-cor-atraso"></i>Em atraso</span></span></div>' +
             (linhas || '<p class="vh-vazio">Nenhuma tarefa para este filtro.</p>') +
         "</section>";
     }
 
-    function htmlIdade(c) {
-        var max = Math.max.apply(null, c.faixas.map(function (f) { return f.ok + f.atraso; }).concat([1]));
-        var cols = c.faixas.map(function (f) {
-            var n = f.ok + f.atraso;
-            var h = n ? Math.max(4, Math.round(n / max * 110)) : 3;
-            var hAtraso = n ? Math.round(f.atraso / n * h) : 0;
-            return '<div class="vh-col">' +
-                '<span class="vh-col-n">' + n + "</span>" +
-                '<span class="vh-col-barra' + (n ? "" : " vh-zero") + '" style="height:' + h + 'px">' +
-                    '<b style="height:' + hAtraso + 'px"></b><i style="flex:1"></i>' +
-                "</span>" +
-                '<span class="vh-col-rot">' + f.rot + "</span>" +
+    function htmlPendencias(c) {
+        var itens = c.pendencias.map(function (t) {
+            var prot = t.instance && t.instance.id ? "#" + t.instance.id : "";
+            var etapa = partesTarefa(t.taskName).etapa || "Tarefa";
+            return '<div class="vh-pend">' +
+                '<div class="vh-pend-tit"><span>' + esc(etapa) + "</span>" + (t.late ? '<span class="vh-badge-atraso">ATRASADA</span>' : "") + "</div>" +
+                '<div class="vh-t-sub">' + [prot, nomeApp(t), textoPrazo(t.expirationDateTime)].filter(Boolean).map(esc).join(" · ") + "</div>" +
+                '<a class="vh-btn" href="' + esc(t.taskLink || "/my/tasks") + '">Abrir tarefa</a>' +
             "</div>";
         }).join("");
-        var nota = c.mais15
-            ? plural(c.mais15, "tarefa está", "tarefas estão") + " com você há mais de 15 dias."
-            : "Nenhuma tarefa com mais de 15 dias.";
-        return '<section class="vh-box vh-box-idade"><h3>Há quanto tempo estão comigo</h3>' +
-            '<div class="vh-cols">' + cols + "</div>" +
-            '<p class="vh-nota">' + nota + "</p></section>";
+        return '<section class="vh-box vh-box-pend">' +
+            '<div class="vh-box-topo"><h3>Pendências para você</h3><span class="vh-contador">' + c.total + "</span></div>" +
+            (itens || '<p class="vh-vazio">Nenhuma pendência. Bom trabalho!</p>') +
+            (c.total ? '<a class="vh-link vh-rodape" href="/my/tasks">Ver todas as ' + plural(c.total, "tarefa", "tarefas") + " →</a>" : "") +
+        "</section>";
     }
 
-    function htmlFila(c) {
-        if (!c.fila.length) {
-            return "";
-        }
-        var itens = c.fila.map(function (t) {
-            var d = diasDesde(inicioTarefa(t));
-            var prot = t.instance && t.instance.id ? "#" + t.instance.id : "";
-            return '<a class="vh-item" href="' + esc(t.taskLink || "/my/tasks") + '">' +
-                '<span class="vh-prot">' + esc(prot) + "</span>" +
-                '<span class="vh-i-app">' + esc(nomeApp(t)) + "</span>" +
-                '<span class="vh-i-etapa">' + esc(etapa(t)) + "</span>" +
-                '<span class="vh-dias' + (t.late ? "" : " vh-dias-ok") + '">' + plural(d, "dia", "dias") + "</span>" +
-            "</a>";
+    function htmlRapidos(c) {
+        var r = c.rapidos;
+        var itens = r.itens.map(function (x) {
+            return '<a class="vh-rapido" href="' + esc(x.href) + '"><span>' + esc(x.nome) + '</span><span aria-hidden="true">→</span></a>';
         }).join("");
-        return '<section class="vh-box">' +
-            '<div class="vh-box-topo"><h3>' + (c.filaEhAtraso ? "Precisam da sua ação primeiro" : "Tarefas mais antigas") + "</h3>" +
-            '<a class="vh-link" href="/my/tasks">Ver todas as ' + plural(c.total, "tarefa", "tarefas") + "</a></div>" +
-            itens + "</section>";
+        return '<section class="vh-box vh-box-rapidos">' +
+            "<div><h3>Abrir rapidamente</h3>" + (itens ? '<p class="vh-t-sub">' + r.titulo + "</p>" : "") + "</div>" +
+            (itens || '<p class="vh-vazio">Marque serviços com ☆ no catálogo para vê-los aqui.</p>') +
+            '<button type="button" class="vh-link vh-rodape vh-fav" data-favoritos="1">☆ Gerenciar favoritos</button>' +
+        "</section>";
     }
 
     function renderizar() {
         var c = calcular();
         painel.innerHTML = htmlCabecalho(c) +
             '<div class="vh-corpo">' +
-                '<div class="vh-grade">' + htmlApps(c) + htmlIdade(c) + "</div>" +
-                htmlFila(c) +
+                '<div class="vh-col-esq">' + htmlSolicitacoes(c) + htmlApps(c) + "</div>" +
+                '<div class="vh-col-dir">' + htmlPendencias(c) + htmlRapidos(c) + "</div>" +
             "</div>";
+        return c;
     }
 
     // ---------- CSS ----------
@@ -346,13 +498,15 @@
             return;
         }
         var P = "#" + CFG.id;
+        var SOMBRA = "0 1px 2px rgba(29,25,52,.06),0 14px 34px rgba(29,25,52,.12)";
         var s = document.createElement("style");
         s.id = CFG.id + "-css";
         s.textContent = [
             ".vh-oculto{display:none!important}",
-            P + "{--vh-navy:#1d1934;--vh-roxo:#3b3480;--vh-amarelo:#fec53e;--vh-claro:#c9c6e0;--vh-cinza:#5d5878;--vh-borda:#e4e2ee;font-family:inherit;color:var(--vh-navy);margin:0 0 1.5rem;width:100%}",
+            P + "{--vh-navy:#1d1934;--vh-roxo:#3b3480;--vh-amarelo:#fec53e;--vh-claro:#c9c6e0;--vh-cinza:#5d5878;--vh-borda:#e4e2ee;--vh-linha:#eeecf4;font-family:inherit;color:var(--vh-navy);margin:0 0 1.5rem;width:100%}",
             P + " *{box-sizing:border-box}",
             P + " h2," + P + " h3," + P + " p{margin:0}",
+            // Cabeçalho
             P + " .vh-hero{position:relative;overflow:hidden;background:var(--vh-navy);border-radius:20px;padding:32px 32px 56px;display:flex;flex-direction:column;gap:26px}",
             P + " .vh-ast{position:absolute;pointer-events:none}",
             P + " .vh-ast-g{width:480px;height:480px;right:-90px;top:50%;transform:translateY(-50%) rotate(12deg);opacity:.13}",
@@ -368,9 +522,9 @@
             P + " .vh-chip[aria-pressed=true]{background:var(--vh-amarelo);border-color:var(--vh-amarelo);color:var(--vh-navy)}",
             P + " .vh-select{max-width:260px}",
             P + " .vh-select option{color:var(--vh-navy)}",
-            P + " .vh-chip:focus-visible," + P + " .vh-select:focus-visible," + P + " a:focus-visible{outline:2px solid var(--vh-amarelo);outline-offset:2px}",
+            P + " button:focus-visible," + P + " .vh-select:focus-visible," + P + " a:focus-visible{outline:2px solid var(--vh-amarelo);outline-offset:2px}",
             P + " .vh-cards{position:relative;display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:16px}",
-            P + " .vh-card{display:flex;flex-direction:column;gap:10px;padding:20px 22px;border-radius:18px;color:#fff;text-decoration:none;background:rgba(255,255,255,.09);border:1px solid rgba(255,255,255,.18);backdrop-filter:blur(14px);-webkit-backdrop-filter:blur(14px)}",
+            P + " .vh-card{display:flex;flex-direction:column;gap:10px;padding:20px 22px;border-radius:18px;color:#fff;text-decoration:none;background:rgba(255,255,255,.09);border:1px solid rgba(255,255,255,.18);backdrop-filter:blur(14px);-webkit-backdrop-filter:blur(14px);box-shadow:0 18px 40px rgba(0,0,0,.35),inset 0 1px 0 rgba(255,255,255,.18)}",
             P + " .vh-card:hover{color:#fff;text-decoration:none}",
             P + " .vh-card-dest{background:rgba(254,197,62,.16);border-color:rgba(254,197,62,.5)}",
             P + " .vh-c-rot{font-size:13px;font-weight:500;color:var(--vh-claro)}",
@@ -379,47 +533,73 @@
             P + " .vh-c-num{font-size:42px;font-weight:700;line-height:1}",
             P + " .vh-c-alerta{font-size:14px;font-weight:600;color:var(--vh-amarelo)}",
             P + " .vh-c-barra{display:flex;height:6px;border-radius:3px;overflow:hidden;background:rgba(255,255,255,.15)}",
-            P + " .vh-c-barra i{background:#8f88e6}",
-            P + " .vh-c-barra b{background:var(--vh-amarelo)}",
+            P + " .vh-c-barra i{background:var(--vh-amarelo)}",
+            P + " .vh-c-barra b{background:#fff}",
             P + " .vh-c-sub{font-size:12px;color:var(--vh-claro)}",
-            P + " .vh-corpo{position:relative;margin-top:-24px;padding:0 16px;display:flex;flex-direction:column;gap:20px}",
-            P + " .vh-grade{display:flex;flex-wrap:wrap;gap:20px}",
-            P + " .vh-box{background:#fff;border:1px solid var(--vh-borda);border-radius:18px;padding:22px 24px;display:flex;flex-direction:column;gap:12px}",
-            P + " .vh-box-apps{flex:999 1 480px;min-width:0}",
-            P + " .vh-box-idade{flex:1 1 320px;min-width:0}",
-            P + " .vh-box h3{font-size:17px;font-weight:600}",
-            P + " .vh-box-topo{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:baseline;gap:12px}",
+            // Corpo
+            P + " .vh-corpo{position:relative;margin-top:-24px;padding:0 16px;display:flex;flex-wrap:wrap;align-items:stretch;gap:20px}",
+            P + " .vh-col-esq{flex:999 1 600px;min-width:0;display:flex;flex-direction:column;gap:20px}",
+            P + " .vh-col-dir{flex:1 1 320px;min-width:0;display:flex;flex-direction:column;gap:20px}",
+            P + " .vh-box{background:#fff;border:1px solid var(--vh-borda);border-radius:18px;box-shadow:" + SOMBRA + ";padding:22px 24px;display:flex;flex-direction:column;gap:12px}",
+            P + " .vh-box h3{font-size:19px;font-weight:700}",
+            P + " .vh-box-topo{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:12px}",
+            P + " .vh-link{font-size:14px;font-weight:600;color:var(--vh-roxo);text-decoration:none;background:none;border:0;padding:0;cursor:pointer;font-family:inherit;text-align:left}",
+            P + " .vh-link:hover{color:var(--vh-navy);text-decoration:underline}",
+            P + " .vh-rodape{margin-top:auto;padding-top:12px;border-top:1px solid var(--vh-linha)}",
+            P + " .vh-t-sub{font-size:13px;color:var(--vh-cinza);margin-top:2px}",
+            P + " .vh-vazio{font-size:13px;color:var(--vh-cinza)}",
+            // Abas e tabela
+            P + " .vh-abas{display:flex;flex-wrap:wrap;gap:6px}",
+            P + " .vh-aba{font-family:inherit;font-size:13px;font-weight:600;min-height:36px;padding:0 14px;border-radius:999px;cursor:pointer;background:#fff;color:var(--vh-navy);border:1px solid #d8d5e6}",
+            P + " .vh-aba span{opacity:.7}",
+            P + " .vh-aba[aria-selected=true]{background:var(--vh-navy);color:#fff;border-color:var(--vh-navy)}",
+            P + " .vh-tabela-box{overflow-x:auto;margin:0 -24px}",
+            P + " .vh-tabela{width:100%;min-width:620px;border-collapse:collapse;font-size:14px}",
+            P + " .vh-tabela th{text-align:left;font-size:12px;letter-spacing:.06em;text-transform:uppercase;color:var(--vh-cinza);font-weight:600;padding:8px 12px 10px}",
+            P + " .vh-tabela td{padding:14px 12px;border-top:1px solid var(--vh-linha);vertical-align:middle}",
+            P + " .vh-tabela th:first-child," + P + " .vh-tabela td:first-child{padding-left:24px;width:110px}",
+            P + " .vh-tabela th:last-child," + P + " .vh-tabela td:last-child{padding-right:24px;width:150px}",
+            P + " .vh-t-prot a{font-weight:600;color:var(--vh-navy);text-decoration:none;font-variant-numeric:tabular-nums}",
+            P + " .vh-t-serv{font-weight:600;color:var(--vh-navy);text-decoration:none}",
+            P + " .vh-t-serv:hover," + P + " .vh-t-prot a:hover{text-decoration:underline;color:var(--vh-navy)}",
+            P + " .vh-st{display:inline-block;font-size:12px;font-weight:700;border-radius:999px;padding:5px 12px;white-space:nowrap}",
+            P + " .vh-st-comigo{background:#fff1c7;color:#6b4e00}",
+            P + " .vh-st-aguardando{background:#ecebf8;color:var(--vh-roxo)}",
+            P + " .vh-st-atrasada{background:#fde3e1;color:#a8211a}",
+            P + " .vh-st-concluida{background:#e3f2e7;color:#1e6b34}",
+            P + " .vh-st-cancelada{background:#efedf5;color:var(--vh-cinza)}",
+            // Gráfico
             P + " .vh-leg{display:flex;gap:14px;font-size:12px;color:var(--vh-cinza)}",
             P + " .vh-leg i{display:inline-block;width:10px;height:10px;border-radius:3px;margin-right:5px;vertical-align:-1px}",
             P + " .vh-cor-ok{background:var(--vh-roxo)}",
             P + " .vh-cor-atraso{background:var(--vh-amarelo)}",
-            P + " .vh-linha{display:grid;grid-template-columns:minmax(0,220px) minmax(0,1fr) 32px;gap:12px;align-items:center;font-size:14px}",
+            P + " .vh-linha{display:grid;grid-template-columns:minmax(0,240px) minmax(0,1fr) 32px;gap:12px;align-items:center;font-size:14px}",
             P + " .vh-nome{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}",
             P + " .vh-trilha{display:block;height:10px;border-radius:5px;background:#efedf5;overflow:hidden}",
             P + " .vh-trilha span{display:block;height:100%;border-radius:5px}",
             P + " .vh-val{text-align:right;font-weight:600;font-variant-numeric:tabular-nums}",
-            P + " .vh-cols{display:flex;align-items:flex-end;gap:14px;height:160px}",
-            P + " .vh-col{flex:1;display:flex;flex-direction:column;align-items:center;justify-content:flex-end;height:100%;gap:6px}",
-            P + " .vh-col-n{font-size:14px;font-weight:600}",
-            P + " .vh-col-barra{width:70%;display:flex;flex-direction:column-reverse;border-radius:8px 8px 3px 3px;overflow:hidden;background:var(--vh-roxo)}",
-            P + " .vh-col-barra b{display:block;background:var(--vh-amarelo)}",
-            P + " .vh-col-barra.vh-zero{background:#d8d5e6}",
-            P + " .vh-col-rot{font-size:12px;color:var(--vh-cinza);white-space:nowrap}",
-            P + " .vh-nota," + P + " .vh-vazio{font-size:13px;color:var(--vh-cinza)}",
-            P + " .vh-link{font-size:13px;font-weight:500;color:var(--vh-roxo)}",
-            P + " .vh-item{display:grid;grid-template-columns:100px minmax(0,1fr) minmax(0,1fr) auto;gap:16px;align-items:center;padding:12px 14px;border-radius:12px;background:#faf9fc;color:var(--vh-navy);text-decoration:none}",
-            P + " .vh-item:hover{color:var(--vh-navy);text-decoration:none;background:#f3f1f9}",
-            P + " .vh-prot{font-size:13px;color:var(--vh-cinza);font-variant-numeric:tabular-nums}",
-            P + " .vh-i-app{font-size:14px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}",
-            P + " .vh-i-etapa{font-size:13px;color:var(--vh-cinza);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}",
-            P + " .vh-dias{font-size:12px;font-weight:600;color:#6b4e00;background:#fff1c7;border-radius:999px;padding:4px 10px;white-space:nowrap}",
-            P + " .vh-dias-ok{color:var(--vh-roxo);background:#ecebf8}",
-            P + " .vh-card," + P + " .vh-box," + P + " .vh-item{transition:transform .2s ease,box-shadow .2s ease}",
-            P + " .vh-card:hover," + P + " .vh-box:hover{transform:translateY(-3px);box-shadow:0 10px 28px rgba(29,25,52,.14)}",
+            // Pendências
+            P + " .vh-box-pend{gap:0}",
+            P + " .vh-box-pend .vh-box-topo{margin-bottom:8px}",
+            P + " .vh-contador{background:var(--vh-amarelo);color:var(--vh-navy);font-size:13px;font-weight:700;border-radius:999px;padding:3px 10px}",
+            P + " .vh-pend{display:flex;flex-direction:column;gap:10px;padding:14px 0;border-top:1px solid var(--vh-linha)}",
+            P + " .vh-pend-tit{display:flex;flex-wrap:wrap;align-items:center;gap:8px;font-size:15px;font-weight:600}",
+            P + " .vh-badge-atraso{font-size:11px;font-weight:700;color:#fff;background:#c8302a;border-radius:999px;padding:2px 8px}",
+            P + " .vh-btn{display:flex;align-items:center;justify-content:center;min-height:44px;border-radius:12px;background:var(--vh-navy);color:#fff;font-weight:600;font-size:14px;text-decoration:none}",
+            P + " .vh-btn:hover{background:var(--vh-roxo);color:#fff;text-decoration:none}",
+            // Abrir rapidamente
+            P + " .vh-box-rapidos{flex:1}",
+            P + " .vh-rapido{display:flex;justify-content:space-between;align-items:center;min-height:48px;padding:0 16px;border:1px solid #d8d5e6;border-radius:12px;color:var(--vh-navy);font-weight:600;font-size:14px;text-decoration:none}",
+            P + " .vh-rapido:hover{border-color:var(--vh-roxo);color:var(--vh-navy);text-decoration:none;background:#faf9fc}",
+            // Estados
             P + " .vh-carregando{padding:24px 32px;border-radius:20px;background:var(--vh-navy);color:var(--vh-claro);font-size:14px}",
             P + " .vh-erro{padding:12px 16px;border-radius:12px;background:#fff1c7;color:#6b4e00;font-size:13px}",
-            "@media (max-width:700px){" + P + " .vh-hero{padding:24px 20px 48px}" + P + " .vh-corpo{padding:0}" + P + " .vh-item{grid-template-columns:minmax(0,1fr) auto}" + P + " .vh-prot," + P + " .vh-i-etapa{display:none}}",
-            "@media (prefers-reduced-motion:reduce){" + P + " .vh-card," + P + " .vh-box," + P + " .vh-item{transition:none}" + P + " .vh-card:hover," + P + " .vh-box:hover{transform:none}}"
+            // Movimento
+            P + " .vh-card," + P + " .vh-box," + P + " .vh-rapido{transition:transform .2s ease,box-shadow .2s ease}",
+            P + " .vh-card:hover{transform:translateY(-3px)}",
+            P + " .vh-box:hover{transform:translateY(-2px);box-shadow:0 2px 4px rgba(29,25,52,.06),0 18px 40px rgba(29,25,52,.16)}",
+            "@media (max-width:700px){" + P + " .vh-hero{padding:24px 20px 48px}" + P + " .vh-corpo{padding:0}}",
+            "@media (prefers-reduced-motion:reduce){" + P + " .vh-card," + P + " .vh-box," + P + " .vh-rapido{transition:none}" + P + " .vh-card:hover," + P + " .vh-box:hover{transform:none}}"
         ].join("\n");
         document.head.appendChild(s);
     }
@@ -468,18 +648,27 @@
 
     function ligarEventos() {
         painel.addEventListener("click", function (e) {
-            var b = e.target.closest("[data-periodo],[data-atraso]");
+            var b = e.target.closest("[data-periodo],[data-atraso],[data-aba],[data-favoritos]");
             if (!b) {
                 return;
             }
+            if (b.hasAttribute("data-favoritos")) {
+                abrirFavoritosZeev();
+                return;
+            }
+            var seletor;
             if (b.hasAttribute("data-periodo")) {
                 estado.periodo = Number(b.getAttribute("data-periodo"));
+                seletor = '[data-periodo="' + estado.periodo + '"]';
+            } else if (b.hasAttribute("data-aba")) {
+                estado.aba = b.getAttribute("data-aba");
+                seletor = '[data-aba="' + estado.aba + '"]';
             } else {
                 estado.soAtraso = !estado.soAtraso;
+                seletor = "[data-atraso]";
             }
             renderizar();
-            var foco = painel.querySelector(b.hasAttribute("data-periodo")
-                ? '[data-periodo="' + estado.periodo + '"]' : "[data-atraso]");
+            var foco = painel.querySelector(seletor);
             if (foco) {
                 foco.focus();
             }
@@ -517,8 +706,12 @@
 
         carregar().then(function (d) {
             dados = d;
-            renderizar();
+            var c = renderizar();
             titulo.classList.add("vh-oculto");
+            // O catálogo pode terminar de carregar depois: refaz "Abrir rapidamente" com os links
+            if (!c.rapidos.itens.length) {
+                setTimeout(renderizar, 1500);
+            }
         }).catch(function (e) {
             console.warn("[vitru-home] falha ao carregar indicadores", e);
             painel.innerHTML = '<p class="vh-erro">Não foi possível carregar seus indicadores agora. Os aplicativos abaixo funcionam normalmente.</p>';
