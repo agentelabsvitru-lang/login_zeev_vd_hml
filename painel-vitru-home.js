@@ -1,6 +1,6 @@
-// Painel Vitru na tela "Iniciar aplicativos" do Zeev (v2.1 - solicitações e pendências)
+// Painel Vitru na tela "Iniciar aplicativos" do Zeev (v2.2 - solicitações e pendências)
 // Carregar em Configurar > Personalização > Código customizado:
-// <script src="https://agentelabsvitru-lang.github.io/login_zeev_vd_hml/painel-vitru-home.js?v=7" defer></script>
+// <script src="https://agentelabsvitru-lang.github.io/login_zeev_vd_hml/painel-vitru-home.js?v=8" defer></script>
 // Não carregar junto com tela-inicial-v2.js, tela-inicial-amigavel.js ou painel-tela-inicial.js:
 // eles reescrevem a mesma tela.
 (function () {
@@ -24,7 +24,8 @@
         itensPendencias: 3,
         itensRapidos: 5,
         diasMaisUsados: 90,
-        larguraTotal: true        // libera a coluna estreita em que o Zeev centraliza a lista
+        larguraTotal: true,       // libera a coluna estreita em que o Zeev centraliza a lista
+        rapidosFixos: ["Solicitação de Benefícios"]  // sempre no topo de "Abrir rapidamente"
     };
     var DIA = 86400000;
     var estado = { periodo: 30, app: "todos", soAtraso: false, aba: "todas" };
@@ -182,7 +183,10 @@
         if (!Object.keys(cont).length) {
             cont = contar(null);
         }
-        return Object.keys(cont).sort(function (a, b) { return cont[b] - cont[a] || a.localeCompare(b); })
+        var fixos = CFG.rapidosFixos || [];
+        var usados = Object.keys(cont).sort(function (a, b) { return cont[b] - cont[a] || a.localeCompare(b); })
+            .filter(function (n) { return !fixos.some(function (f) { return normalizar(f) === normalizar(n); }); });
+        return fixos.concat(usados)
             .slice(0, CFG.itensRapidos)
             .map(function (n) { return { nome: n, href: linkCatalogo(n) }; });
     }
@@ -198,11 +202,26 @@
             ["input", "keyup", "change"].forEach(function (t) {
                 campo.dispatchEvent(new Event(t, { bubbles: true }));
             });
-            campo.focus();
         }
-        if (alvo) {
-            alvo.scrollIntoView({ behavior: "smooth", block: "center" });
-        }
+        // Abre direto o formulário: acha o card do serviço e aciona o botão "Solicitar"
+        setTimeout(function () {
+            var alvoNome = normalizar(nome);
+            var card = Array.prototype.find.call(document.querySelectorAll(".app-card"), function (c) {
+                var t = c.querySelector(".card-title");
+                return t && normalizar(t.textContent) === alvoNome;
+            });
+            var botao = card && Array.prototype.find.call(card.querySelectorAll("button, a"), function (b) {
+                return /solicitar/i.test(b.textContent || "");
+            });
+            if (botao) {
+                botao.click();
+            } else if (alvo) {
+                alvo.scrollIntoView({ behavior: "smooth", block: "center" });
+                if (campo) {
+                    campo.focus();
+                }
+            }
+        }, 700);
     }
 
     // ---------- Cálculo ----------
