@@ -1,4 +1,4 @@
-// Painel de analytics de processos no Zeev (v0.8 - teste em homologação)
+// Painel de analytics de processos no Zeev (v0.9 - teste em homologação)
 // Automação de Processos Vitru
 // Abre em qualquer tela do Zeev pelo endereço com #analytics, por exemplo:
 //   https://hmlvitru.zeev.it/my/services#analytics
@@ -8,11 +8,20 @@
 //   https://hmlvitru.zeev.it/my/services#analytics=106&admin
 //   (o modo admin só organiza a tela; não é controle de acesso)
 // Carregar no Código customizado:
-//   <script src="https://agentelabsvitru-lang.github.io/login_zeev_vd_hml/painel-analytics.js?v=8" defer></script>
+//   <script src="https://agentelabsvitru-lang.github.io/login_zeev_vd_hml/painel-analytics.js?v=9" defer></script>
 //
 // SEGURANÇA: este arquivo é público (GitHub Pages). Nunca coloque token aqui.
 // Nesta versão de teste, a API é chamada com a sessão de quem está logado,
 // então cada pessoa vê só o que o Zeev já permite que ela veja.
+//
+// O QUE MUDOU NA v0.9
+// - Tema claro e escuro: segue o sistema/navegador por padrão; o usuário pode fixar no seletor "Tema"
+//   (a escolha fica salva neste navegador). A cena 3D continua escura nos dois temas.
+// - Paleta: fundo chapado, amarelo só para marca, seleção e série em foco; cinza neutro para contexto;
+//   verde, laranja e vermelho só para status. Sem lilás.
+// - Layout: insights (3 visíveis) e indicadores; gráfico (2/3) e estoque (1/3); fluxo e tabela única de
+//   etapas em largura total; resultado e carga lado a lado; gráfico sem segundo eixo (estoque vira
+//   mini-tendência no card "Em andamento").
 //
 // O QUE MUDOU NA v0.8
 // - "Relatório em PDF": apresentação 16:9 em páginas de tamanho fixo (capa, resumo, pontos principais,
@@ -47,7 +56,7 @@
 
   // ======================= CONFIGURAÇÃO =======================
   var CFG = {
-    versao: "0.8-teste",
+    versao: "0.9-teste",
     gatilho: "#analytics",
     // Processos que já aparecem no seletor. Outros podem ser abertos pelo campo "Código"
     // ou pelo endereço #analytics=CODIGO, e ficam guardados neste navegador.
@@ -1053,20 +1062,20 @@
       k("idade", fmtDur(e.idadeMed), "mediana · mais antiga " + fmtDur(e.idadeMax)) + "</div>");
 
     // Insights
-    var cores = { alerta: "#c8302a", ok: "#2e8b57", info: "#6a5acd" };
+    var cores = { alerta: "#d93a3f", ok: "#2e9e6a", info: "#9a97ad" };
     if (c.insights.length) partes(c.insights, 5).forEach(function (grupo, i, todos) {
       slide("Principais pontos" + (todos.length > 1 ? " (" + (i + 1) + "/" + todos.length + ")" : ""), "Gerados por regras sobre os números do relatório; só aparecem com amostra suficiente",
         '<ul class="ins">' + grupo.map(function (x) { return '<li><i style="background:' + cores[x[0]] + '"></i><span>' + esc(x[1]) + "</span></li>"; }).join("") + "</ul>");
     });
 
     // Evolução
-    slide("Entradas, conclusões e estoque", "Barras: eixo da esquerda · linha tracejada: em andamento no fim de cada intervalo (eixo da direita)", '<div class="graf">' + svgSerie(c.serie, 1100, 300) + "</div>");
+    slide("Entradas e conclusões", esc(rotuloPeriodo()), '<div class="graf">' + svgSerie(c.serie, 1100, 300) + "</div>");
 
     // Estoque
     var maxF = Math.max(1, Math.max.apply(null, c.faixas.map(function (f) { return f.q; })));
     slide("Estoque agora", fmtInt(e.andamento) + " solicitações em andamento · " + fmtInt(e.vencidas) + " com tarefa vencida",
       '<div class="cols"><div><div class="lbl">Idade do estoque</div>' + c.faixas.map(function (f, i) {
-        return '<div class="lin"><span style="width:120px">' + f.rot + "</span>" + barra(f.q, maxF, ["#2e8b57", "#e0a800", "#e8743b", "#c8302a"][i]) + '<b class="n">' + fmtInt(f.q) + "</b></div>";
+        return '<div class="lin"><span style="width:120px">' + f.rot + "</span>" + barra(f.q, maxF, ["#2e9e6a", "#9a97ad", "#e07a22", "#d93a3f"][i]) + '<b class="n">' + fmtInt(f.q) + "</b></div>";
       }).join("") + '</div><div><div class="lbl">Mais antigas em andamento</div>' + (e.maisAntigas.length ? '<table><thead><tr><th>Nº</th><th>Etapa atual</th><th>Responsável</th><th class="n">Idade</th></tr></thead><tbody>' + e.maisAntigas.map(function (x) {
         return "<tr><td>#" + esc(x.id) + "</td><td>" + esc(x.etapaAtual) + "</td><td>" + esc(x.responsavel || "") + '</td><td class="n">' + fmtDur(dias(x.inicio, new Date())) + "</td></tr>";
       }).join("") + "</tbody></table>" : '<p class="sub">Nenhuma solicitação em andamento.</p>') + "</div></div>");
@@ -1076,7 +1085,7 @@
       var base = i * 8, maxPart = Math.max.apply(null, c.etapas.map(function (x) { return x.part; }).concat([0.0001]));
       slide("Etapas do fluxo" + (todos.length > 1 ? " (" + (i + 1) + "/" + todos.length + ")" : ""), "Ordem típica das etapas · % do tempo = concluídas no período + tarefas paradas",
         '<div class="etapas">' + g.map(function (x, j) {
-          return '<div class="et"><small>Etapa ' + (base + j + 1) + "</small><strong>" + esc(x.nome) + '</strong><div class="big">' + fmtInt(x.abertas) + ' <span>paradas agora</span></div>' + (x.vencidas ? '<span class="pill">' + fmtInt(x.vencidas) + " vencidas</span>" : '<span class="pill vazio"></span>') + '<div class="mini"><span>Mediana</span><b>' + ind(fmtDur(x.med), x.concluidas) + '</b></div><div class="mini"><span>% do tempo</span><b>' + fmtPct(x.part) + "</b></div>" + barra(x.part, maxPart, "#e0a800") + "</div>";
+          return '<div class="et"><small>Etapa ' + (base + j + 1) + "</small><strong>" + esc(x.nome) + '</strong><div class="big">' + fmtInt(x.abertas) + ' <span>paradas agora</span></div>' + (x.vencidas ? '<span class="pill">' + fmtInt(x.vencidas) + " vencidas</span>" : '<span class="pill vazio"></span>') + '<div class="mini"><span>Mediana</span><b>' + ind(fmtDur(x.med), x.concluidas) + '</b></div><div class="mini"><span>% do tempo</span><b>' + fmtPct(x.part) + "</b></div>" + barra(x.part, maxPart, (x.part >= 0.35 ? "#d93a3f" : x.part >= 0.2 ? "#e07a22" : "#9a97ad")) + "</div>";
         }).join("") + "</div>");
     });
 
@@ -1085,7 +1094,7 @@
     partes(rank, 8).forEach(function (g, i, todos) {
       slide("Gargalos por etapa" + (todos.length > 1 ? " (" + (i + 1) + "/" + todos.length + ")" : ""), "Ordenado pela participação no tempo total",
         '<table class="grande"><thead><tr><th>Etapa</th><th class="n">Paradas</th><th class="n">Vencidas</th><th class="n">Idade das paradas</th><th class="n">Mediana</th><th class="n">P85</th><th class="n">No prazo</th><th class="n">Retorno</th><th style="width:170px">% do tempo</th></tr></thead><tbody>' + g.map(function (x) {
-          var cor = x.part >= 0.35 ? "#c8302a" : x.part >= 0.2 ? "#e8743b" : "#2e8b57";
+          var cor = x.part >= 0.35 ? "#d93a3f" : x.part >= 0.2 ? "#e07a22" : "#9a97ad";
           return "<tr><td>" + esc(x.nome) + '</td><td class="n">' + fmtInt(x.abertas) + '</td><td class="n">' + fmtInt(x.vencidas) + '</td><td class="n">' + fmtDur(x.idadeMed) + '</td><td class="n">' + ind(fmtDur(x.med), x.concluidas) + '</td><td class="n">' + fmtDur(x.p85) + '</td><td class="n">' + ind(fmtPct(x.pctPrazo), x.nPrazo) + '</td><td class="n">' + ind(fmtPct(x.pctRetorno), x.passagens) + '</td><td><div class="lin" style="margin:0">' + barra(x.part, 1, cor) + '<b class="n">' + fmtPct(x.part) + "</b></div></td></tr>";
         }).join("") + "</tbody></table>");
     });
@@ -1094,7 +1103,7 @@
     var maxR = c.resultados.length ? c.resultados[0].q : 1;
     slide("Resultado das concluídas e carga por analista", fmtInt(a.concluidas) + " concluídas no período · volume não mede desempenho: compare com o tipo de demanda",
       '<div class="cols"><div><div class="lbl">Resultado do fluxo</div>' + (c.resultados.length ? c.resultados.slice(0, 8).map(function (r) {
-        return '<div class="lin"><span style="width:190px" class="corta">' + esc(r.valor) + "</span>" + barra(r.q, maxR, "#6a5acd") + '<b class="n">' + fmtInt(r.q) + '</b><span class="n sub" style="width:44px">' + fmtPct(r.pct) + "</span></div>";
+        return '<div class="lin"><span style="width:190px" class="corta">' + esc(r.valor) + "</span>" + barra(r.q, maxR, "#9a97ad") + '<b class="n">' + fmtInt(r.q) + '</b><span class="n sub" style="width:44px">' + fmtPct(r.pct) + "</span></div>";
       }).join("") : '<p class="sub">Nenhuma conclusão no período.</p>') + '</div><div><div class="lbl">Carga por analista</div>' + (c.analistas.length ? '<table><thead><tr><th>Analista</th><th class="n">Concl.</th><th class="n">Paradas</th><th class="n">Mediana</th><th class="n">No prazo</th></tr></thead><tbody>' + c.analistas.slice(0, 8).map(function (x) {
         return "<tr><td>" + esc(x.nome) + '</td><td class="n">' + fmtInt(x.concluidas) + '</td><td class="n">' + fmtInt(x.abertas) + '</td><td class="n">' + ind(fmtDur(x.med), x.concluidas) + '</td><td class="n">' + ind(fmtPct(x.pctPrazo), x.nPrazo) + "</td></tr>";
       }).join("") + "</tbody></table>" + (c.analistas.length > 8 ? '<p class="sub">+ ' + (c.analistas.length - 8) + ' analistas (lista completa no Excel resumo)</p>' : "") : '<p class="sub">Nenhuma tarefa de analista no período.</p>') + "</div></div>");
@@ -1107,7 +1116,7 @@
         '<div class="cols">' + g.map(function (f) {
           var d = distribuicao(f.campo), max = d.length ? d[0].q : 1;
           return '<div><div class="lbl">' + esc(f.rotulo) + "</div>" + (d.length ? d.slice(0, 8).map(function (x) {
-            return '<div class="lin"><span style="width:170px" class="corta">' + esc(x.valor) + "</span>" + barra(x.q, max, "#e0a800") + '<b class="n">' + fmtInt(x.q) + '</b><span class="n sub" style="width:44px">' + fmtPct(x.pct) + '</span><span class="n sub" style="width:62px">' + ind(fmtDur(x.lead), x.nLead) + "</span></div>";
+            return '<div class="lin"><span style="width:170px" class="corta">' + esc(x.valor) + "</span>" + barra(x.q, max, "#9a97ad") + '<b class="n">' + fmtInt(x.q) + '</b><span class="n sub" style="width:44px">' + fmtPct(x.pct) + '</span><span class="n sub" style="width:62px">' + ind(fmtDur(x.lead), x.nLead) + "</span></div>";
           }).join("") + (d.length > 8 ? '<p class="sub">+ ' + (d.length - 8) + " outros valores</p>" : "") : '<p class="sub">Sem entradas no período.</p>') + "</div>";
         }).join("") + "</div>");
     });
@@ -1140,7 +1149,7 @@
       "header img{width:40px;height:40px;object-fit:contain}",
       "h2{margin:0;font-size:32px;font-weight:700}",
       ".sub{color:#5f5a78;font-size:15px;margin:2px 0 0}",
-      ".lbl{font-size:12px;text-transform:uppercase;letter-spacing:1px;color:#6a5acd;font-weight:700;margin-bottom:10px}",
+      ".lbl{font-size:12px;text-transform:uppercase;letter-spacing:1px;color:#1d1934;font-weight:700;margin-bottom:10px}",
       ".conteudo{flex:1;min-height:0;zoom:1.3}",
       ".rod{position:absolute;left:.55in;right:.55in;bottom:.2in;display:flex;justify-content:space-between;font-size:12px;color:#8a85a3;border-top:1px solid #e6e3f0;padding-top:6px}",
       ".ks{display:grid;grid-template-columns:repeat(3,1fr);gap:14px}",
@@ -1154,7 +1163,9 @@
       ".ins li{display:flex;gap:14px;align-items:flex-start;font-size:18px;line-height:1.45;padding:12px 16px;border-radius:12px;background:#faf9fd;border:1px solid #e6e3f0}",
       ".ins i{flex:none;width:12px;height:12px;border-radius:50%;margin-top:8px}",
       ".graf svg{width:100%;height:auto;max-height:4.9in}",
-      ".graf svg text{fill:#4b4566}.graf svg line{stroke:#e6e3f0}.graf svg polyline{stroke:#1d1934}.graf svg circle{fill:#1d1934}",
+      ":root{--ctx:#b4b1c6;--acc:#f2b51c}",
+      ".graf svg .eixo{fill:#4b4566}.graf svg .grade{stroke:#eceaf3}.graf svg .base{stroke:#cfcce0}.graf svg .s1{fill:#b4b1c6}.graf svg .s2{fill:#f2b51c}",
+      ".va-leg{display:flex;gap:16px;font-size:13px;color:#4b4566;margin-top:6px}.va-leg i{display:inline-block;width:11px;height:11px;border-radius:2px;margin-right:6px;vertical-align:-1px}",
       ".graf .va-sub{font-size:13px;color:#4b4566;margin-top:6px}",
       ".cols{display:grid;grid-template-columns:1fr 1fr;gap:40px}",
       ".lin{display:flex;align-items:center;gap:10px;margin:10px 0;font-size:14px}",
@@ -1212,123 +1223,144 @@
   // ======================= DESENHO =======================
   function estilos() {
     if (document.getElementById("va-estilos")) return;
+    var R = "#vitru-analytics";
     var css = [
-      "#vitru-analytics{position:fixed;inset:0;z-index:99999;overflow:auto;font-family:Inter,Segoe UI,system-ui,sans-serif;color:#f4f2fb;background:radial-gradient(ellipse 60% 55% at 50% 40%,#2b2452 0%,#1d1934 45%,#0f0c1f 100%)}",
-      "#vitru-analytics *{box-sizing:border-box}",
-      "#vitru-analytics .va-wrap{max-width:1600px;margin:0 auto;padding:18px 22px 28px}",
-      "#vitru-analytics .va-cab{display:flex;flex-wrap:wrap;align-items:center;gap:14px;padding:14px 18px;border-radius:16px;background:rgba(255,255,255,.06);border:1px solid rgba(254,197,62,.28);margin-bottom:10px}",
-      "#vitru-analytics h1{margin:0;font-size:21px;font-weight:700}",
-      "#vitru-analytics h2{margin:0 0 4px;font-size:14px;font-weight:600}",
-      "#vitru-analytics .va-sub{font-size:12px;color:#cfc9ea}",
-      "#vitru-analytics .va-sec{font-size:11px;text-transform:uppercase;letter-spacing:1px;color:#fec53e;font-weight:600;margin:0 0 10px}",
-      "#vitru-analytics select,#vitru-analytics .va-btn{height:40px;border-radius:10px;font:600 13px Inter,Segoe UI,sans-serif;cursor:pointer}",
-      "#vitru-analytics select{min-width:240px;padding:0 10px;border:1px solid rgba(254,197,62,.45);background:#241f42;color:#fff}",
-      "#vitru-analytics .va-btn{padding:0 14px;border:1px solid rgba(255,255,255,.22);background:transparent;color:#e9e5fa}",
-      "#vitru-analytics .va-btn:hover{background:rgba(254,197,62,.16)}",
-      "#vitru-analytics .va-btn.on{background:#fec53e;color:#1d1934;border-color:#fec53e}",
-      "#vitru-analytics .va-btn.pri{background:#fec53e;color:#1d1934;border:0}",
-      "#vitru-analytics .va-btn.out{border-color:rgba(254,197,62,.6);color:#fec53e}",
-      "#vitru-analytics .va-btn.mini{height:30px;font-size:12px;padding:0 10px}",
-      "#vitru-analytics .va-btn:disabled{opacity:.4;cursor:default}",
-      "#vitru-analytics .va-status{display:flex;flex-wrap:wrap;gap:10px;align-items:center;font-size:12px;color:#bdb6e0;margin:0 4px 14px}",
-      "#vitru-analytics .va-tag{padding:3px 10px;border-radius:999px;background:rgba(254,197,62,.14);color:#fec53e;border:1px solid rgba(254,197,62,.4)}",
-      "#vitru-analytics .va-alerta{padding:10px 14px;border-radius:12px;background:rgba(200,48,42,.18);border:1px solid #c8302a;color:#ffd6d2;font-size:13px;margin-bottom:12px}",
-      "#vitru-analytics .va-grade{display:flex;flex-wrap:wrap;gap:16px;align-items:stretch;margin-top:16px}",
-      "#vitru-analytics .va-col{flex:1 1 320px;max-width:400px;min-width:0;display:flex;flex-direction:column;gap:16px}",
-      "#vitru-analytics .va-centro{flex:999 1 520px;min-width:0;display:flex;flex-direction:column;gap:14px}",
-      "#vitru-analytics .va-card{padding:15px;border-radius:16px;background:rgba(255,255,255,.05);border:1px solid rgba(255,255,255,.12)}",
-      "#vitru-analytics .va-tiles{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px}",
-      "#vitru-analytics .va-kpis{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}",
-      "#vitru-analytics .va-kpi{padding:12px 14px;border-radius:12px;background:rgba(255,255,255,.06);border:1px solid rgba(255,255,255,.12);cursor:help}",
-      "#vitru-analytics .va-kpi small{display:block;font-size:11px;color:#cfc9ea;text-transform:uppercase;letter-spacing:.8px}",
-      "#vitru-analytics .va-kpi b{display:block;font-size:26px;margin-top:4px;line-height:1.15}",
-      "#vitru-analytics .va-kpi .va-sub{display:block;margin-top:2px}",
-      "#vitru-analytics .va-delta{display:block;margin-top:6px;font-size:11px;color:#bdb6e0}",
-      "#vitru-analytics .va-delta.bom{color:#7fd1a3}",
-      "#vitru-analytics .va-delta.ruim{color:#ff8a80}",
-      "#vitru-analytics .va-ind{opacity:.75;font-style:normal}",
-      "#vitru-analytics .va-ins{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:6px}",
-      "#vitru-analytics .va-ins li{display:flex;gap:10px;align-items:flex-start;font-size:13px;line-height:1.45;padding:8px 10px;border-radius:10px;background:rgba(255,255,255,.04)}",
-      "#vitru-analytics .va-ins i{flex:none;width:8px;height:8px;border-radius:50%;margin-top:6px}",
-      "#vitru-analytics .va-fluxo{display:flex;flex-wrap:wrap;align-items:stretch;gap:8px 6px;padding:4px 2px 6px}",
-      "#vitru-analytics .va-etapa{flex:0 0 172px;display:flex;flex-direction:column;gap:4px;padding:11px 12px;border-radius:12px;cursor:pointer;text-align:left;color:#fff;background:#221d3d;border:1px solid rgba(255,255,255,.16);font:inherit}",
-      "#vitru-analytics .va-etapa:hover{border-color:#fec53e}",
-      "#vitru-analytics .va-etapa.sel{background:#3d3424;border-color:#fec53e}",
-      "#vitru-analytics .va-etapa small{font-size:11px;color:#cfc9ea}",
-      "#vitru-analytics .va-etapa strong{font-size:13px;line-height:1.3;min-height:34px;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}",
-      "#vitru-analytics .va-etapa em{font-style:normal;font-size:22px;font-weight:700;color:#fec53e}",
-      "#vitru-analytics .va-etapa .linha{display:flex;justify-content:space-between;font-size:11px;color:#cfc9ea}",
-      "#vitru-analytics .va-etapa .linha b{color:#fff;font-weight:600}",
-      "#vitru-analytics .va-seta{flex:none;align-self:center;color:#fec53e;font-size:18px}",
-      "#vitru-analytics .va-palco{position:relative;height:540px;border-radius:16px;background:rgba(255,255,255,.03);border:1px solid rgba(254,197,62,.22);overflow:hidden;perspective:1100px}",
-      "#vitru-analytics .va-cena{position:absolute;inset:0;transform-style:preserve-3d;transition:transform .25s ease-out}",
-      "#vitru-analytics .va-plat{position:absolute;left:50%;top:72%;width:420px;height:420px;margin:-210px 0 0 -210px;transform:rotateX(72deg);transform-style:preserve-3d}",
-      "#vitru-analytics .va-r1{position:absolute;inset:0;border-radius:50%;border:2px dashed rgba(254,197,62,.55);box-shadow:0 0 40px rgba(254,197,62,.25);animation:va-gira 26s linear infinite}",
-      "#vitru-analytics .va-r2{position:absolute;inset:50px;border-radius:50%;border:6px solid rgba(169,156,240,.35);border-top-color:#fec53e;animation:va-gira 40s linear infinite reverse}",
-      "#vitru-analytics .va-r3{position:absolute;inset:110px;border-radius:50%;background:radial-gradient(circle,rgba(254,197,62,.55),rgba(254,197,62,0) 70%)}",
-      "#vitru-analytics .va-cubo{position:absolute;left:50%;top:54%;width:130px;height:130px;margin:-65px 0 0 -65px;transform-style:preserve-3d;animation:va-cubo 18s linear infinite}",
-      "#vitru-analytics .va-face{position:absolute;inset:0;background:linear-gradient(145deg,rgba(254,197,62,.30),rgba(169,156,240,.16));border:1.5px solid rgba(254,197,62,.75);box-shadow:0 0 24px rgba(254,197,62,.35) inset;display:flex;align-items:center;justify-content:center}",
-      "#vitru-analytics .va-face img{width:50px;height:50px;object-fit:contain;opacity:.9}",
-      "#vitru-analytics .va-no{position:absolute;transform:translate(-50%,-50%);min-width:140px;max-width:180px;padding:9px 13px;border-radius:14px;cursor:pointer;text-align:left;color:#fff;background:#221d3d;border:1px solid rgba(255,255,255,.18);box-shadow:0 14px 30px rgba(0,0,0,.45);font:inherit;transition:transform .2s,border-color .2s}",
-      "#vitru-analytics .va-no:hover{transform:translate(-50%,-50%) translateY(-4px);border-color:#fec53e}",
-      "#vitru-analytics .va-no.sel{background:#3d3424;border-color:#fec53e}",
-      "#vitru-analytics .va-no small{display:block;font-size:11px;color:#cfc9ea}",
-      "#vitru-analytics .va-no strong{display:block;font-size:13px;margin-top:2px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}",
-      "#vitru-analytics .va-no em{font-style:normal;font-size:21px;font-weight:700;color:#fec53e}",
-      "#vitru-analytics .va-pill{display:inline-block;font-size:11px;font-weight:700;padding:2px 8px;border-radius:999px;background:#c8302a;color:#fff;align-self:flex-start}",
-      "#vitru-analytics table{width:100%;border-collapse:collapse;font-size:12px}",
-      "#vitru-analytics th{color:#bdb6e0;font-weight:500;text-align:left;padding:6px 4px;vertical-align:bottom}",
-      "#vitru-analytics td{padding:8px 4px;border-top:1px solid rgba(255,255,255,.08)}",
-      "#vitru-analytics .num{text-align:right;white-space:nowrap}",
-      "#vitru-analytics a{color:#fec53e}",
-      "#vitru-analytics .va-barra{height:6px;border-radius:3px;background:rgba(255,255,255,.1)}",
-      "#vitru-analytics .va-barra i{display:block;height:6px;border-radius:3px}",
-      "#vitru-analytics .va-det{display:flex;flex-wrap:wrap;gap:22px;align-items:center;padding:15px 20px;border-radius:16px;background:linear-gradient(120deg,rgba(254,197,62,.14),rgba(255,255,255,.04));border:1px solid rgba(254,197,62,.35)}",
-      "#vitru-analytics .va-det small{display:block;font-size:11px;color:#cfc9ea}",
-      "#vitru-analytics .va-det b{font-size:19px}",
-      "#vitru-analytics .va-diag{font:12px/1.5 Consolas,monospace;color:#cfc9ea;white-space:pre-wrap;word-break:break-word}",
-      "#vitru-analytics .va-toast{position:fixed;left:50%;bottom:24px;transform:translateX(-50%);padding:12px 18px;border-radius:12px;background:#fec53e;color:#1d1934;font-weight:600;font-size:13px;box-shadow:0 12px 30px rgba(0,0,0,.45)}",
-      "#vitru-analytics .va-carregando{display:flex;align-items:center;justify-content:center;height:100%;font-size:15px;color:#cfc9ea}",
-      "#vitru-analytics .va-print-cab{display:none}",
-      "#vitru-analytics input.va-in{height:34px;padding:0 10px;border-radius:10px;border:1px solid rgba(254,197,62,.45);background:#241f42;color:#fff;font:13px Inter,Segoe UI,sans-serif}",
-      "#vitru-analytics dl{margin:0;display:grid;grid-template-columns:minmax(140px,220px) 1fr;gap:6px 16px;font-size:12px}",
-      "#vitru-analytics dt{font-weight:600}",
-      "#vitru-analytics dd{margin:0;color:#cfc9ea}",
+      // Paleta: escura (padrão) e clara. Amarelo = marca, seleção e série em foco; nunca alerta.
+      R + "{--bg:#14112a;--card:#1f1b38;--campo:#262145;--borda:rgba(255,255,255,.10);--borda2:rgba(255,255,255,.22);--tx:#f2f1f7;--tx2:#b4b2c2;--tx3:#8d8a9f;--acc:#fec53e;--acc-txt:#fec53e;--acc-on:#14112a;--acc-bg:rgba(254,197,62,.14);--ctx:#6e6b85;--trilho:#3a3654;--grade:#2a2645;--ok:#3fb37f;--ok-txt:#5fd39a;--at:#f08c3a;--cr:#e5484d;--cr-tx:#ff8f8f;color-scheme:dark}",
+      R + "[data-tema=claro]{--bg:#f4f3f8;--card:#ffffff;--campo:#ffffff;--borda:#e4e2ec;--borda2:#c9c6d8;--tx:#1d1934;--tx2:#55516b;--tx3:#7d7a90;--acc-txt:#8a5e00;--acc-on:#1d1934;--acc-bg:#fff3d1;--ctx:#a9a6bb;--trilho:#ebe9f2;--grade:#eeecf4;--ok:#2e9e6a;--ok-txt:#1f7a4f;--at:#e07a22;--cr:#d93a3f;--cr-tx:#c42f34;color-scheme:light}",
+      R + "{position:fixed;inset:0;z-index:99999;overflow:auto;font-family:Inter,Segoe UI,system-ui,sans-serif;color:var(--tx);background:var(--bg)}",
+      R + " *{box-sizing:border-box}",
+      R + " .va-wrap{max-width:1600px;margin:0 auto;padding:18px 22px 28px}",
+      R + " .va-cab{display:flex;flex-wrap:wrap;align-items:center;gap:14px;padding:14px 18px;border-radius:14px;background:var(--card);border:1px solid var(--borda);margin-bottom:10px}",
+      R + " h1{margin:0;font-size:21px;font-weight:700}",
+      R + " h2{margin:0 0 4px;font-size:15px;font-weight:600}",
+      R + " .va-sub{font-size:12.5px;color:var(--tx2)}",
+      R + " .va-rot{font-size:12px;color:var(--tx2)}",
+      R + " .va-sec{font-size:12px;letter-spacing:.3px;color:var(--acc-txt);font-weight:700;margin:0 0 10px}",
+      R + " .va-sec span{color:var(--tx2);font-weight:400}",
+      R + " select,#vitru-analytics .va-btn{height:40px;border-radius:10px;font:600 13px Inter,Segoe UI,sans-serif;cursor:pointer}",
+      R + " select{min-width:200px;padding:0 10px;border:1px solid var(--borda2);background:var(--campo);color:var(--tx)}",
+      R + " .va-btn{padding:0 14px;border:1px solid var(--borda2);background:transparent;color:var(--tx)}",
+      R + " .va-btn:hover{background:var(--acc-bg)}",
+      R + " .va-btn.on{background:var(--acc);color:var(--acc-on);border-color:var(--acc)}",
+      R + " .va-btn.pri{background:var(--acc);color:var(--acc-on);border:0}",
+      R + " .va-btn.out{border-color:var(--acc);color:var(--acc-txt)}",
+      R + " .va-btn.mini{height:30px;font-size:12px;padding:0 10px}",
+      R + " .va-btn:disabled{opacity:.4;cursor:default}",
+      R + " select.on{background:var(--acc);color:var(--acc-on);border-color:var(--acc)}",
+      R + " .va-status{display:flex;flex-wrap:wrap;gap:10px;align-items:center;font-size:12px;color:var(--tx2);margin:0 4px 14px}",
+      R + " .va-tag{padding:3px 10px;border-radius:999px;background:var(--acc-bg);color:var(--acc-txt);border:1px solid var(--acc)}",
+      R + " .va-alerta{padding:10px 14px;border-radius:12px;background:var(--card);border:1px solid var(--cr);color:var(--tx);font-size:13px;margin-bottom:12px}",
+      R + " .va-alerta.aviso{border-color:var(--at)}",
+      R + " .va-card{padding:16px;border-radius:14px;background:var(--card);border:1px solid var(--borda)}",
+      R + " .va-l2{display:grid;grid-template-columns:minmax(0,2fr) minmax(300px,1fr);gap:16px;margin-top:16px}",
+      R + " .va-l11{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:16px;margin-top:16px}",
+      "@media (max-width:1000px){" + R + " .va-l2," + R + " .va-l11{grid-template-columns:1fr}}",
+      R + " .va-tiles{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px}",
+      R + " .va-kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:10px}",
+      R + " .va-kpi{padding:12px 14px;border-radius:12px;background:var(--bg);border:1px solid var(--borda);cursor:help}",
+      R + " .va-kpi small{display:block;font-size:12px;color:var(--tx2)}",
+      R + " .va-kpi b{display:block;font-size:26px;margin-top:4px;line-height:1.15}",
+      R + " .va-kpi .va-sub{display:block;margin-top:2px}",
+      R + " .va-delta{display:block;margin-top:6px;font-size:12px;color:var(--tx2)}",
+      R + " .va-delta.bom{color:var(--ok-txt)}",
+      R + " .va-delta.ruim{color:var(--cr-tx)}",
+      R + " .va-ind{opacity:.75;font-style:normal}",
+      R + " .va-ins{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:6px}",
+      R + " .va-ins li{display:flex;gap:10px;align-items:flex-start;font-size:13.5px;line-height:1.45;padding:8px 10px;border-radius:10px;background:var(--bg)}",
+      R + " .va-ins i{flex:none;width:8px;height:8px;border-radius:50%;margin-top:6px}",
+      R + " .va-fluxo{display:flex;flex-wrap:wrap;align-items:stretch;gap:8px 6px;padding:4px 2px 6px}",
+      R + " .va-etapa{flex:0 0 168px;display:flex;flex-direction:column;gap:5px;padding:11px 12px;border-radius:12px;cursor:pointer;text-align:left;color:var(--tx);background:var(--bg);border:1px solid var(--borda);font:inherit}",
+      R + " .va-etapa:hover{border-color:var(--acc)}",
+      R + " .va-etapa.sel{border-color:var(--acc);box-shadow:0 0 0 1px var(--acc) inset}",
+      R + " .va-etapa small{font-size:11.5px;color:var(--tx2)}",
+      R + " .va-etapa strong{font-size:13px;line-height:1.3;min-height:34px;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}",
+      R + " .va-etapa em{font-style:normal;font-size:24px;font-weight:700}",
+      R + " .va-etapa .linha{display:flex;justify-content:space-between;font-size:12px;color:var(--tx2)}",
+      R + " .va-etapa .linha b{color:var(--tx);font-weight:600}",
+      R + " .va-seta{flex:none;align-self:center;color:var(--tx3);font-size:18px}",
+      // 3D: cena sempre escura (modo apresentação), nos dois temas.
+      R + " .va-palco{position:relative;height:540px;border-radius:14px;background:#14112a;border:1px solid rgba(254,197,62,.22);overflow:hidden;perspective:1100px}",
+      R + " .va-cena{position:absolute;inset:0;transform-style:preserve-3d;transition:transform .25s ease-out}",
+      R + " .va-plat{position:absolute;left:50%;top:72%;width:420px;height:420px;margin:-210px 0 0 -210px;transform:rotateX(72deg);transform-style:preserve-3d}",
+      R + " .va-r1{position:absolute;inset:0;border-radius:50%;border:2px dashed rgba(254,197,62,.55);animation:va-gira 26s linear infinite}",
+      R + " .va-r2{position:absolute;inset:50px;border-radius:50%;border:6px solid rgba(110,107,133,.45);border-top-color:var(--acc-txt);animation:va-gira 40s linear infinite reverse}",
+      R + " .va-r3{position:absolute;inset:110px;border-radius:50%;background:radial-gradient(circle,var(--borda2),rgba(254,197,62,0) 70%)}",
+      R + " .va-cubo{position:absolute;left:50%;top:54%;width:130px;height:130px;margin:-65px 0 0 -65px;transform-style:preserve-3d;animation:va-cubo 18s linear infinite}",
+      R + " .va-face{position:absolute;inset:0;background:rgba(254,197,62,.18);border:1.5px solid rgba(254,197,62,.75);display:flex;align-items:center;justify-content:center}",
+      R + " .va-face img{width:50px;height:50px;object-fit:contain;opacity:.9}",
+      R + " .va-no{position:absolute;transform:translate(-50%,-50%);min-width:140px;max-width:180px;padding:9px 13px;border-radius:14px;cursor:pointer;text-align:left;color:#f2f1f7;background:#1f1b38;border:1px solid rgba(255,255,255,.18);font:inherit;transition:transform .2s,border-color .2s}",
+      R + " .va-no:hover{transform:translate(-50%,-50%) translateY(-4px);border-color:var(--acc-txt)}",
+      R + " .va-no.sel{border-color:var(--acc-txt)}",
+      R + " .va-no small{display:block;font-size:11px;color:#b4b2c2}",
+      R + " .va-no strong{display:block;font-size:13px;margin-top:2px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}",
+      R + " .va-no em{font-style:normal;font-size:21px;font-weight:700;color:var(--acc-txt)}",
+      R + " .va-pill{display:inline-block;font-size:11px;font-weight:700;padding:2px 8px;border-radius:999px;background:var(--cr);color:#fff;align-self:flex-start}",
+      R + " table{width:100%;border-collapse:collapse;font-size:12.5px}",
+      R + " th{color:var(--tx2);font-weight:500;text-align:left;padding:6px 4px;vertical-align:bottom}",
+      R + " td{padding:8px 4px;border-top:1px solid var(--borda)}",
+      R + " tr.sel td{background:var(--acc-bg)}",
+      R + " .num{text-align:right;white-space:nowrap}",
+      R + " a{color:var(--acc-txt)}",
+      R + " .va-lk{background:none;border:0;padding:0;font:inherit;color:var(--tx);text-align:left;cursor:pointer;text-decoration:underline;text-decoration-color:var(--borda2);text-underline-offset:3px}",
+      R + " .va-lk:hover{color:var(--acc-txt)}",
+      R + " .va-barra{height:6px;border-radius:3px;background:var(--trilho)}",
+      R + " .va-barra i{display:block;height:6px;border-radius:3px}",
+      R + " .va-diag{font:12px/1.5 Consolas,monospace;color:var(--tx2);white-space:pre-wrap;word-break:break-word}",
+      R + " .va-toast{position:fixed;left:50%;bottom:24px;transform:translateX(-50%);padding:12px 18px;border-radius:12px;background:var(--acc);color:#14112a;font-weight:600;font-size:13px;box-shadow:0 8px 24px rgba(0,0,0,.3)}",
+      R + " .va-carregando{display:flex;align-items:center;justify-content:center;height:300px;font-size:15px;color:var(--tx2);border-radius:14px;background:var(--card);border:1px solid var(--borda)}",
+      R + " input.va-in{height:34px;padding:0 10px;border-radius:10px;border:1px solid var(--borda2);background:var(--campo);color:var(--tx);font:13px Inter,Segoe UI,sans-serif}",
+      R + " textarea{border-radius:10px;border:1px solid var(--borda2);background:var(--campo);color:var(--tx)}",
+      R + " input[type=date]{color-scheme:inherit}",
+      R + " dl{margin:0;display:grid;grid-template-columns:minmax(140px,220px) 1fr;gap:6px 16px;font-size:12.5px}",
+      R + " dt{font-weight:600}",
+      R + " dd{margin:0;color:var(--tx2)}",
+      R + " svg .eixo{fill:var(--tx2)}",
+      R + " svg .grade{stroke:var(--grade)}",
+      R + " svg .base{stroke:var(--trilho)}",
+      R + " svg .s1{fill:var(--ctx)}",
+      R + " svg .s2{fill:var(--acc)}",
+      R + " svg .spk{stroke:var(--tx);fill:none}",
+      R + " svg .spk-p{fill:var(--tx)}",
+      R + " .va-leg{display:flex;flex-wrap:wrap;gap:14px;font-size:12px;color:var(--tx2);margin-top:4px}",
+      R + " .va-leg i{display:inline-block;width:10px;height:10px;border-radius:2px;margin-right:5px;vertical-align:-1px}",
       "@keyframes va-gira{to{transform:rotateZ(360deg)}}",
       "@keyframes va-cubo{from{transform:rotateX(-22deg) rotateY(0)}to{transform:rotateX(-22deg) rotateY(360deg)}}",
-      "@media (prefers-reduced-motion:reduce){#vitru-analytics .va-r1,#vitru-analytics .va-r2,#vitru-analytics .va-cubo{animation:none}}",
-      // Impressão em tema claro: fundo escuro gasta tinta e perde contraste no papel.
-      "@media print{html.va-imprimindo body>*:not(#vitru-analytics){display:none!important}html.va-imprimindo #vitru-analytics{position:static;overflow:visible;background:#fff!important;color:#1d1934!important}html.va-imprimindo #vitru-analytics *{color:#1d1934!important;box-shadow:none!important;text-shadow:none!important}html.va-imprimindo #vitru-analytics .va-card,html.va-imprimindo #vitru-analytics .va-kpi,html.va-imprimindo #vitru-analytics .va-etapa,html.va-imprimindo #vitru-analytics .va-det,html.va-imprimindo #vitru-analytics .va-ins li{background:#fff!important;border-color:#d9d5ea!important}html.va-imprimindo #vitru-analytics .va-noprint{display:none!important}html.va-imprimindo #vitru-analytics .va-print-cab{display:block;font-size:12px;margin:0 0 8px}html.va-imprimindo #vitru-analytics .va-card,html.va-imprimindo #vitru-analytics .va-det{break-inside:avoid}html.va-imprimindo #vitru-analytics .va-cubo,html.va-imprimindo #vitru-analytics .va-r1,html.va-imprimindo #vitru-analytics .va-r2{animation:none}@page{size:landscape;margin:8mm}}"
+      "@media (prefers-reduced-motion:reduce){" + R + " .va-r1," + R + " .va-r2," + R + " .va-cubo{animation:none}}"
     ].join("\n");
     var st = document.createElement("style"); st.id = "va-estilos"; st.textContent = css; document.head.appendChild(st);
   }
 
-  // Barras 2D (entradas e conclusões, eixo da esquerda) + linha do estoque (eixo da direita).
+  // Entradas (contexto, cinza) e concluídas (foco, amarelo), um único eixo.
   function svgSerie(serie, largura, altura) {
-    var W = largura || 330, H = altura || 140, topo = 20, base = topo + H, esq = 30, dir = 34, area = W - esq - dir, out = "";
+    var W = largura || 330, H = altura || 140, topo = 24, base = topo + H, esq = 30, dir = 8, area = W - esq - dir, out = "";
     var maxB = Math.max(1, Math.max.apply(null, serie.map(function (s) { return Math.max(s.ab, s.co); }))) * 1.15;
-    var maxW = Math.max(1, Math.max.apply(null, serie.map(function (s) { return s.wip; }))) * 1.15;
     for (var g = 0; g <= 3; g++) {
       var y = base - H / 3 * g;
-      out += '<line x1="' + esq + '" x2="' + (W - dir) + '" y1="' + y + '" y2="' + y + '" stroke="rgba(255,255,255,.08)"/>';
-      out += '<text x="' + (esq - 6) + '" y="' + (y + 3) + '" fill="#bdb6e0" font-size="9" text-anchor="end">' + Math.round(maxB / 3 * g) + "</text>";
-      out += '<text x="' + (W - dir + 6) + '" y="' + (y + 3) + '" fill="#e9e5fa" font-size="9">' + Math.round(maxW / 3 * g) + "</text>";
+      out += '<line class="' + (g ? "grade" : "base") + '" x1="' + esq + '" x2="' + (W - dir) + '" y1="' + y + '" y2="' + y + '"/>';
+      out += '<text class="eixo" x="' + (esq - 6) + '" y="' + (y + 3) + '" font-size="10" text-anchor="end">' + Math.round(maxB / 3 * g) + "</text>";
     }
-    var passo = area / serie.length, bw = Math.max(3, Math.min(20, (passo - 10) / 2)), pts = [];
+    var passo = area / serie.length, bw = Math.max(3, Math.min(22, (passo - 12) / 2));
     serie.forEach(function (s, i) {
       var cx = esq + i * passo + passo / 2;
-      [[s.ab, "#fec53e", "Entradas"], [s.co, "#a99cf0", "Concluídas"]].forEach(function (sr, j) {
+      [[s.ab, "s1", "Entradas"], [s.co, "s2", "Concluídas"]].forEach(function (sr, j) {
         var h = sr[0] / maxB * H, x = cx - bw - 1 + j * (bw + 2);
-        out += '<rect x="' + x.toFixed(1) + '" y="' + (base - h).toFixed(1) + '" width="' + bw.toFixed(1) + '" height="' + h.toFixed(1) + '" rx="2" fill="' + sr[1] + '"><title>' + s.rot + " · " + sr[2] + ": " + sr[0] + "</title></rect>";
+        out += '<rect class="' + sr[1] + '" x="' + x.toFixed(1) + '" y="' + (base - h).toFixed(1) + '" width="' + bw.toFixed(1) + '" height="' + h.toFixed(1) + '" rx="2"><title>' + s.rot + " · " + sr[2] + ": " + sr[0] + "</title></rect>";
       });
-      pts.push([cx, base - s.wip / maxW * H, s]);
       var pula = Math.ceil(serie.length / (W > 400 ? 14 : 7));
-      if (i % pula === 0) out += '<text x="' + cx + '" y="' + (base + 14) + '" fill="#bdb6e0" font-size="9" text-anchor="middle">' + esc(s.rot) + "</text>";
+      if (i % pula === 0) out += '<text class="eixo" x="' + cx + '" y="' + (base + 15) + '" font-size="10" text-anchor="middle">' + esc(s.rot) + "</text>";
     });
-    out += '<polyline points="' + pts.map(function (p) { return p[0].toFixed(1) + "," + p[1].toFixed(1); }).join(" ") + '" fill="none" stroke="#e9e5fa" stroke-width="1.6" stroke-dasharray="4 3"/>';
-    pts.forEach(function (p) { out += '<circle cx="' + p[0].toFixed(1) + '" cy="' + p[1].toFixed(1) + '" r="2.6" fill="#e9e5fa"><title>' + p[2].rot + " · Em andamento no fim: " + p[2].wip + "</title></circle>"; });
-    return '<svg viewBox="0 0 ' + W + " " + (base + 20) + '" style="width:100%;height:auto" role="img" aria-label="Entradas, conclusões e estoque por período">' + out + "</svg>" +
-      '<div class="va-sub" style="display:flex;flex-wrap:wrap;gap:14px"><span><span style="color:#fec53e">■</span> Entradas</span><span><span style="color:#a99cf0">■</span> Concluídas</span><span>- - Em andamento no fim do intervalo (eixo da direita)</span></div>';
+    return '<svg viewBox="0 0 ' + W + " " + (base + 22) + '" style="width:100%;height:auto" role="img" aria-label="Entradas e conclusões por intervalo">' + out + "</svg>" +
+      '<div class="va-leg"><span><i class="s1" style="background:var(--ctx)"></i>Entradas</span><span><i style="background:var(--acc)"></i>Concluídas</span></div>';
+  }
+  // Mini-tendência do estoque (em andamento no fim de cada intervalo).
+  function svgSpark(serie) {
+    var v = serie.map(function (s) { return s.wip; }), W = 120, H = 30;
+    if (v.length < 2) return "";
+    var max = Math.max.apply(null, v), min = Math.min.apply(null, v), amp = Math.max(1, max - min);
+    var pts = v.map(function (x, i) { return [(i / (v.length - 1) * (W - 6) + 3).toFixed(1), (H - 4 - (x - min) / amp * (H - 8)).toFixed(1)]; });
+    var ult = pts[pts.length - 1];
+    return '<svg viewBox="0 0 ' + W + " " + H + '" width="' + W + '" height="' + H + '" style="display:block;margin-top:6px" role="img" aria-label="Tendência do estoque: de ' + v[0] + " para " + v[v.length - 1] + '"><polyline class="spk" stroke-width="1.6" stroke-linejoin="round" points="' + pts.map(function (p) { return p.join(","); }).join(" ") + '"/><circle class="spk-p" cx="' + ult[0] + '" cy="' + ult[1] + '" r="2.6"/></svg>';
   }
 
   function cena(etapas) {
@@ -1338,7 +1370,7 @@
       var x = 50 + Math.cos(ang) * 38, y = 56 + Math.sin(ang) * 34 + ((i === 0 || i === k - 1) && k > 2 ? 16 : 0);
       var sel = S.etapaSel === e.nome;
       linhas += '<line x1="50" y1="56" x2="' + x.toFixed(1) + '" y2="' + y.toFixed(1) + '" stroke="' + (sel ? "#fec53e" : "rgba(254,197,62,.35)") + '" stroke-width="0.25" stroke-dasharray="1 0.8"/>';
-      nos += '<button class="va-no' + (sel ? " sel" : "") + '" data-etapa="' + esc(e.nome) + '" aria-pressed="' + sel + '" style="left:' + x.toFixed(1) + "%;top:" + y.toFixed(1) + '%"><small>Etapa ' + (i + 1) + '</small><strong title="' + esc(e.nome) + '">' + esc(e.nome) + '</strong><span><em>' + fmtInt(e.abertas) + '</em> <span style="font-size:11px;color:#cfc9ea">em andamento</span></span>' + (e.vencidas ? '<br><span class="va-pill">' + fmtInt(e.vencidas) + " vencidas</span>" : "") + "</button>";
+      nos += '<button class="va-no' + (sel ? " sel" : "") + '" data-etapa="' + esc(e.nome) + '" aria-pressed="' + sel + '" style="left:' + x.toFixed(1) + "%;top:" + y.toFixed(1) + '%"><small>Etapa ' + (i + 1) + '</small><strong title="' + esc(e.nome) + '">' + esc(e.nome) + '</strong><span><em>' + fmtInt(e.abertas) + '</em> <span style="font-size:11px;color:#b4b2c2">em andamento</span></span>' + (e.vencidas ? '<br><span class="va-pill">' + fmtInt(e.vencidas) + " vencidas</span>" : "") + "</button>";
     });
     var faces = ["rotateY(0deg)", "rotateY(90deg)", "rotateY(180deg)", "rotateY(-90deg)", "rotateX(90deg)", "rotateX(-90deg)"].map(function (t) {
       return '<div class="va-face" style="transform:' + t + ' translateZ(65px)"><img src="' + CFG.asterisco + '" alt=""></div>';
@@ -1353,22 +1385,19 @@
     if (!etapas.length) return '<div class="va-sub">Nenhuma etapa com movimento no período.</div>';
     var maxPart = Math.max.apply(null, etapas.map(function (e) { return e.part; })) || 1;
     return '<div class="va-fluxo" role="list">' + etapas.map(function (e, i) {
-      var sel = S.etapaSel === e.nome;
+      var sel = S.etapaSel === e.nome, cor = e.part >= 0.35 ? "var(--cr)" : e.part >= 0.2 ? "var(--at)" : "var(--ctx)";
       return '<button role="listitem" class="va-etapa' + (sel ? " sel" : "") + '" data-etapa="' + esc(e.nome) + '" aria-pressed="' + sel + '" title="' + esc(e.nome) + '">' +
         "<small>Etapa " + (i + 1) + "</small><strong>" + esc(e.nome) + "</strong>" +
-        '<span><em>' + fmtInt(e.abertas) + '</em> <span style="font-size:11px;color:#cfc9ea">paradas agora</span></span>' +
+        '<span><em>' + fmtInt(e.abertas) + '</em> <span style="font-size:12px;color:var(--tx2)">paradas agora</span></span>' +
         (e.vencidas ? '<span class="va-pill">' + fmtInt(e.vencidas) + " vencidas</span>" : '<span style="height:19px"></span>') +
-        '<span class="linha"><span>Mediana</span><b>' + ind(fmtDur(e.med), e.concluidas) + "</b></span>" +
-        '<span class="linha"><span>No prazo</span><b>' + ind(fmtPct(e.pctPrazo), e.nPrazo) + "</b></span>" +
-        '<span class="linha"><span>Retorno</span><b>' + ind(fmtPct(e.pctRetorno), e.passagens) + "</b></span>" +
-        '<span class="linha" style="margin-top:4px"><span>% do tempo</span><b>' + fmtPct(e.part) + "</b></span>" +
-        '<span class="va-barra"><i style="width:' + Math.max(2, e.part / maxPart * 100) + '%;background:#fec53e"></i></span></button>';
+        '<span class="linha" style="margin-top:2px"><span>% do tempo</span><b>' + fmtPct(e.part) + "</b></span>" +
+        '<span class="va-barra"><i style="width:' + Math.max(2, e.part / maxPart * 100) + "%;background:" + cor + '"></i></span></button>';
     }).join('<span class="va-seta" aria-hidden="true">›</span>') + "</div>";
   }
 
   function tile(chave, valor, sub, extra, cor) {
     var d = DEF[chave];
-    return '<div class="va-kpi" title="' + esc(d[1] + " " + d[2]) + '"><small>' + esc(d[0]) + '</small><b style="color:' + (cor || "#fff") + '">' + valor + '</b><span class="va-sub">' + sub + "</span>" + (extra || "") + "</div>";
+    return '<div class="va-kpi" title="' + esc(d[1] + " " + d[2]) + '"><small>' + esc(d[0]) + '</small><b style="color:' + (cor || "var(--tx)") + '">' + valor + '</b><span class="va-sub">' + sub + "</span>" + (extra || "") + "</div>";
   }
   // Variação contra o período anterior. sobeBom: true/false/null (neutro). pp: diferença em pontos percentuais.
   function delta(v, vAnt, n, nAnt, sobeBom, pp) {
@@ -1383,103 +1412,103 @@
     return '<span class="va-delta' + cls + '">' + (d > 0 ? "▲ +" : "▼ −") + r + (pp ? " p.p." : "%") + " vs. período anterior</span>";
   }
 
+  // ---------- Tema: segue o sistema; o usuário pode fixar claro ou escuro (salvo neste navegador) ----------
+  var MQ = window.matchMedia ? window.matchMedia("(prefers-color-scheme: dark)") : null;
+  function temaSalvo() { try { return localStorage.getItem(CHAVE + ":tema") || "auto"; } catch (e) { return "auto"; } }
+  function temaResolvido() { var t = temaSalvo(); return t === "auto" ? (MQ && !MQ.matches ? "claro" : "escuro") : t; }
+  function aplicarTema() { if (raiz) raiz.setAttribute("data-tema", temaResolvido()); }
+  if (MQ) { var aoMudar = function () { if (temaSalvo() === "auto") aplicarTema(); }; if (MQ.addEventListener) MQ.addEventListener("change", aoMudar); else if (MQ.addListener) MQ.addListener(aoMudar); }
+
   function desenhar() {
     if (!raiz) return;
+    aplicarTema();
     var proc = lista()[S.proc] || { nome: "—" };
     var opcoes = lista().map(function (p, i) { return '<option value="' + i + '"' + (i === S.proc ? " selected" : "") + ">" + esc(p.nome) + "</option>"; }).join("");
     var chips = [[7, "7 dias"], [30, "30 dias"], [90, "90 dias"], [365, "12 meses"]].map(function (d) { return '<button class="va-btn' + (d[0] === S.periodo ? " on" : "") + '" data-periodo="' + d[0] + '">' + d[1] + "</button>"; }).join("") +
-      '<select data-acao="mes" aria-label="Mês" style="min-width:0;width:auto' + (S.periodo === "mes" ? ";background:#fec53e;color:#1d1934;border-color:#fec53e" : "") + '"><option value="">Mês…</option>' +
+      '<select data-acao="mes" aria-label="Mês" class="' + (S.periodo === "mes" ? "on" : "") + '" style="min-width:0;width:auto"><option value="">Mês…</option>' +
       opcoesMes().map(function (o) { return '<option value="' + o[0] + '"' + (S.periodo === "mes" && S.mes === o[0] ? " selected" : "") + ">" + o[1] + "</option>"; }).join("") + "</select>" +
       '<button class="va-btn' + (S.periodo === "custom" ? " on" : "") + '" data-acao="personalizado">Personalizado</button>';
+    var t = temaSalvo();
+    var tema = '<label class="va-rot" style="display:flex;flex-direction:column;gap:4px">Tema<select data-acao="tema" style="min-width:0;width:auto">' +
+      [["auto", "Automático"], ["claro", "Claro"], ["escuro", "Escuro"]].map(function (o) { return '<option value="' + o[0] + '"' + (t === o[0] ? " selected" : "") + ">" + o[1] + "</option>"; }).join("") + "</select></label>";
     var cab = '<div class="va-cab"><img src="' + CFG.asterisco + '" alt="Vitru" width="36" height="36" style="object-fit:contain"><div style="margin-right:auto"><h1>Analytics de processos</h1><div class="va-sub">Automação de Processos Vitru · dados do Zeev</div></div>' +
-      '<label class="va-sub va-noprint" style="display:flex;flex-direction:column;gap:4px;text-transform:uppercase;letter-spacing:.8px;font-size:11px">Processo<select data-acao="processo">' + opcoes + "</select></label>" +
-      '<form class="va-noprint" data-acao="codigo" style="display:flex;flex-direction:column;gap:4px;align-self:flex-end"><label for="va-codigo" class="va-sub" style="text-transform:uppercase;letter-spacing:.8px;font-size:11px">Código</label><div style="display:flex;gap:6px"><input id="va-codigo" name="codigo" inputmode="numeric" pattern="[0-9]*" placeholder="Ex.: 106" style="width:90px;height:40px;padding:0 10px;border-radius:10px;border:1px solid rgba(254,197,62,.45);background:#241f42;color:#fff;font:600 13px Inter,Segoe UI,sans-serif"><button class="va-btn" type="submit">Abrir</button></div></form>' +
-      '<div class="va-noprint" style="display:flex;gap:8px;align-self:flex-end"><button class="va-btn out" data-acao="excel" title="Indicadores, etapas, analistas e assuntos já calculados">Excel resumo</button><button class="va-btn out" data-acao="excel-analitico" title="Uma linha por solicitação, com todos os campos do formulário e o status">Excel analítico</button><button class="va-btn pri" data-acao="pdf" title="Relatório em formato de apresentação (16:9)">Relatório em PDF</button><button class="va-btn" data-acao="fechar" aria-label="Fechar painel">✕</button></div></div>';
-    var status = '<div class="va-print-cab"></div><div class="va-status"><span class="va-tag">Teste · v' + CFG.versao + (ehAdmin() ? " · admin" : "") + "</span>" +
+      '<label class="va-rot" style="display:flex;flex-direction:column;gap:4px">Processo<select data-acao="processo">' + opcoes + "</select></label>" +
+      '<form data-acao="codigo" style="display:flex;flex-direction:column;gap:4px"><label for="va-codigo" class="va-rot">Código</label><div style="display:flex;gap:6px"><input id="va-codigo" class="va-in" name="codigo" inputmode="numeric" pattern="[0-9]*" placeholder="Ex.: 106" style="width:90px;height:40px"><button class="va-btn" type="submit">Abrir</button></div></form>' +
+      tema +
+      '<div style="display:flex;gap:8px;align-self:flex-end;flex-wrap:wrap"><button class="va-btn out" data-acao="excel" title="Indicadores, etapas, analistas e assuntos já calculados">Excel resumo</button><button class="va-btn out" data-acao="excel-analitico" title="Uma linha por solicitação, com todos os campos do formulário e o status">Excel analítico</button><button class="va-btn pri" data-acao="pdf" title="Relatório em formato de apresentação (16:9)">Relatório em PDF</button><button class="va-btn" data-acao="fechar" aria-label="Fechar painel">✕</button></div></div>';
+    var status = '<div class="va-status"><span class="va-tag">Teste · v' + CFG.versao + (ehAdmin() ? " · admin" : "") + "</span>" +
       (S.consultadoEm ? "<span>Dados consultados em " + fmtDataHora(S.consultadoEm) + "</span><span>" + fmtInt(S.sol.length) + " solicitações abertas desde " + fmtData(S.janelaDe) + "</span>" + (ehAdmin() ? "<span>Fonte: " + esc(S.fonte) + "</span>" : "") : "") +
-      '<button class="va-btn va-noprint mini" data-acao="recarregar">Atualizar</button></div>';
+      '<button class="va-btn mini" data-acao="recarregar">Atualizar</button></div>';
     var barraFiltros = filtrosHtml(chips);
-    var alertas = (S.erro ? '<div class="va-alerta" role="alert">Erro: ' + esc(S.erro) + "</div>" : "") + (S.aviso ? '<div class="va-alerta" style="background:rgba(254,197,62,.12);border-color:#fec53e;color:#ffe6a8">' + esc(S.aviso) + "</div>" : "");
+    var alertas = (S.erro ? '<div class="va-alerta" role="alert">Erro: ' + esc(S.erro) + "</div>" : "") + (S.aviso ? '<div class="va-alerta aviso">' + esc(S.aviso) + "</div>" : "");
 
     if (S.carregando || !S.sol.length) {
-      raiz.innerHTML = '<div class="va-wrap">' + cab + status + barraFiltros + alertas + '<div class="va-palco" style="height:300px"><div class="va-carregando">' + (S.carregando ? "Buscando as solicitações de " + esc(proc.nome) + "…" : "Nenhuma solicitação encontrada para " + esc(proc.nome) + " no período.") + "</div></div>" + adminHtml() + "</div>" + toastHtml();
+      raiz.innerHTML = '<div class="va-wrap">' + cab + status + barraFiltros + alertas + '<div class="va-carregando">' + (S.carregando ? "Buscando as solicitações de " + esc(proc.nome) + "…" : "Nenhuma solicitação encontrada para " + esc(proc.nome) + " no período.") + "</div>" + adminHtml() + "</div>" + toastHtml();
       return;
     }
 
-    var c = calcular(), a = c.atual, p = c.ant || {};
-    var vazio = !c.etapas.length;
-    if (!vazio && (!S.etapaSel || !c.etapas.some(function (e) { return e.nome === S.etapaSel; }))) S.etapaSel = c.etapas.slice().sort(function (x, y) { return y.part - x.part; })[0].nome;
-    var et = c.etapas.find(function (e) { return e.nome === S.etapaSel; }) || { nome: "—" };
+    var c = calcular(), a = c.atual, p = c.ant || {}, e = c.estoque;
+    if (c.etapas.length && (!S.etapaSel || !c.etapas.some(function (x) { return x.nome === S.etapaSel; }))) S.etapaSel = c.etapas.slice().sort(function (x, y) { return y.part - x.part; })[0].nome;
 
-    // Insights
-    var cores = { alerta: "#ff8a80", ok: "#7fd1a3", info: "#a99cf0" };
-    var insightsHtml = c.insights.length ? '<section class="va-card" style="margin-bottom:16px"><h2>Insights</h2><div class="va-sub" style="margin-bottom:8px">Gerados por regras sobre os números abaixo; só aparecem com amostra suficiente.</div><ul class="va-ins">' +
-      c.insights.map(function (i) { return '<li><i style="background:' + cores[i[0]] + '"></i><span>' + esc(i[1]) + "</span></li>"; }).join("") + "</ul></section>" : "";
-
-    // Fluxo do período
+    // Linha 1: insights + indicadores do período
+    var cores = { alerta: "var(--cr)", ok: "var(--ok)", info: "var(--ctx)" };
+    var visiveis = S.insTodos ? c.insights : c.insights.slice(0, 3);
+    var insightsHtml = c.insights.length ? '<section class="va-card" style="margin-bottom:16px"><div style="display:flex;justify-content:space-between;align-items:baseline;gap:10px"><h2>Insights</h2>' +
+      (c.insights.length > 3 ? '<button class="va-btn mini" data-acao="ins-todos">' + (S.insTodos ? "Mostrar menos" : "Ver todos (" + c.insights.length + ")") + "</button>" : "") +
+      '</div><ul class="va-ins" style="margin-top:8px">' + visiveis.map(function (i) { return '<li><i style="background:' + cores[i[0]] + '"></i><span>' + esc(i[1]) + "</span></li>"; }).join("") + "</ul></section>" : "";
     var desc = (temFiltros() ? textoFiltros() + " · " : "") + rotuloPeriodo();
+    var nota = periodoAnterior() ? (S.periodo === "mes" ? " · comparado com o mês anterior" + (S.ate < fimDoMes(S.de) ? " (mesmos dias)" : "") : "") : " · sem comparação com o período anterior em períodos acima de 3 meses";
     var subPrazo = c.sla ? "SLA de " + fmtNum(c.sla) + " dias · " + a.baseSla + " concluídas" : "prazo das tarefas · " + a.baseSla + " tarefas";
-    var tilesFluxo = '<div class="va-tiles">' +
-      tile("entradas", fmtInt(a.entradas), "abertas no período", delta(a.entradas, p.entradas, Math.max(a.entradas, CFG.minAmostra), Math.max(p.entradas || 0, CFG.minAmostra), null, false), "#fec53e") +
-      tile("concluidas", fmtInt(a.concluidas), "finalizadas no período", delta(a.concluidas, p.concluidas, Math.max(a.concluidas, CFG.minAmostra), Math.max(p.concluidas || 0, CFG.minAmostra), true, false), "#a99cf0") +
-      tile("canceladas", fmtInt(a.canceladas), "no período", "", "#cfc9ea") +
+    var secKpis = '<section class="va-card"><div class="va-sec">Fluxo do período · ' + esc(desc) + "<span>" + esc(nota) + '</span></div><div class="va-tiles">' +
+      tile("entradas", fmtInt(a.entradas), "abertas no período", delta(a.entradas, p.entradas, Math.max(a.entradas, CFG.minAmostra), Math.max(p.entradas || 0, CFG.minAmostra), null, false)) +
+      tile("concluidas", fmtInt(a.concluidas), "finalizadas no período", delta(a.concluidas, p.concluidas, Math.max(a.concluidas, CFG.minAmostra), Math.max(p.concluidas || 0, CFG.minAmostra), true, false), "var(--acc-txt)") +
+      tile("canceladas", fmtInt(a.canceladas), "no período", "", "var(--tx2)") +
       tile("lead", ind(fmtDur(a.ltMed), a.nLt), "mediana · P85 " + fmtDur(a.ltP85) + " · " + a.nLt + " casos", delta(a.ltMed, p.ltMed, a.nLt, p.nLt || 0, false, false)) +
       tile("prazo", ind(fmtPct(a.noPrazo), a.baseSla), subPrazo, delta(a.noPrazo, p.noPrazo, a.baseSla, p.baseSla || 0, true, true)) +
       tile("retrabalho", ind(fmtPct(a.retrabalho), a.concluidas), "das concluídas", delta(a.retrabalho, p.retrabalho, a.concluidas, p.concluidas || 0, false, true)) +
-      "</div>";
-    var secFluxo = '<section class="va-card"><div class="va-sec">Fluxo do período · ' + esc(desc) + (periodoAnterior() ? (S.periodo === "mes" ? ' <span style="text-transform:none;letter-spacing:0;color:#bdb6e0;font-weight:400">· comparado com o mês anterior' + (S.ate < fimDoMes(S.de) ? " (mesmos dias)" : "") + "</span>" : "") : ' <span style="text-transform:none;letter-spacing:0;color:#bdb6e0;font-weight:400">· sem comparação com o período anterior em períodos acima de 3 meses</span>') + "</div>" + tilesFluxo +
-      '<div style="margin-top:14px">' + svgSerie(c.serie, 1000) + "</div></section>";
+      "</div></section>";
 
-    // Estoque agora
-    var e = c.estoque;
-    var tilesEstoque = '<div class="va-kpis">' +
-      tile("andamento", fmtInt(e.andamento), "solicitações ativas") +
-      tile("vencidas", fmtInt(e.vencidas), "ativas com tarefa vencida", "", e.vencidas ? "#ff8a80" : "#fff") +
-      tile("idade", fmtDur(e.idadeMed), "mediana · mais antiga " + fmtDur(e.idadeMax)) + "</div>";
+    // Linha 2: evolução (2/3) + estoque (1/3)
+    var secGraf = '<section class="va-card"><h2>Entradas e conclusões</h2><div class="va-sub" style="margin-bottom:8px">' + esc(rotuloPeriodo()) + "</div>" + svgSerie(c.serie, 900, 270) + "</section>";
     var maxF = Math.max(1, Math.max.apply(null, c.faixas.map(function (f) { return f.q; })));
-    var idade = '<div style="margin-top:12px"><div class="va-sub" style="margin-bottom:4px">Idade do estoque</div>' + c.faixas.map(function (f, i) {
-      return '<div style="display:flex;align-items:center;gap:8px;margin:6px 0;font-size:12px"><span style="width:86px;color:#cfc9ea">' + f.rot + '</span><div class="va-barra" style="flex:1"><i style="width:' + (f.q / maxF * 100) + "%;background:" + ["#7fd1a3", "#fec53e", "#ff9f6b", "#ff6b5e"][i] + '"></i></div><b style="width:34px;text-align:right">' + fmtInt(f.q) + "</b></div>";
-    }).join("") + "</div>";
-    var antigas = e.maisAntigas.length ? '<div style="margin-top:12px"><div class="va-sub" style="margin-bottom:4px">Mais antigas em andamento</div><table><tbody>' + e.maisAntigas.map(function (s) {
-      return "<tr><td>" + linkSol(s) + '</td><td style="color:#cfc9ea">' + esc(s.etapaAtual) + '</td><td class="num">' + fmtDur(dias(s.inicio, new Date())) + "</td></tr>";
-    }).join("") + "</tbody></table></div>" : "";
-    var secEstoque = '<section class="va-card"><div class="va-sec">Estoque agora</div>' + tilesEstoque + idade + antigas + "</section>";
+    var corF = ["var(--ok)", "var(--ctx)", "var(--at)", "var(--cr)"];
+    var secEstoque = '<section class="va-card"><div class="va-sec">Estoque agora <span>· independe do período</span></div><div class="va-kpis">' +
+      tile("andamento", fmtInt(e.andamento), "solicitações ativas", svgSpark(c.serie)) +
+      tile("vencidas", fmtInt(e.vencidas), "com tarefa vencida", "", e.vencidas ? "var(--cr-tx)" : "var(--tx)") +
+      tile("idade", fmtDur(e.idadeMed), "mediana · mais antiga " + fmtDur(e.idadeMax)) + "</div>" +
+      '<div style="margin-top:12px"><div class="va-rot" style="margin-bottom:4px">Idade do estoque</div>' + c.faixas.map(function (f, i) {
+        return '<div style="display:flex;align-items:center;gap:8px;margin:6px 0;font-size:12.5px"><span style="width:86px;color:var(--tx2)">' + f.rot + '</span><div class="va-barra" style="flex:1"><i style="width:' + (f.q / maxF * 100) + "%;background:" + corF[i] + '"></i></div><b style="width:34px;text-align:right">' + fmtInt(f.q) + "</b></div>";
+      }).join("") + "</div>" +
+      (e.maisAntigas.length ? '<div style="margin-top:12px"><div class="va-rot" style="margin-bottom:4px">Mais antigas em andamento</div><table><tbody>' + e.maisAntigas.map(function (s) {
+        return "<tr><td>" + linkSol(s) + '</td><td style="color:var(--tx2)">' + esc(s.etapaAtual) + '</td><td class="num">' + fmtDur(dias(s.inicio, new Date())) + "</td></tr>";
+      }).join("") + "</tbody></table></div>" : "") + "</section>";
 
-    // Fluxo das etapas
-    var visao = '<div role="group" aria-label="Visualização" class="va-noprint" style="display:flex;gap:6px"><button class="va-btn mini' + (S.modo === "2d" ? " on" : "") + '" data-modo="2d">Fluxo</button><button class="va-btn mini' + (S.modo === "3d" ? " on" : "") + '" data-modo="3d">3D</button></div>';
-    var cabFluxo = '<div style="display:flex;justify-content:space-between;align-items:flex-start;gap:10px;margin-bottom:10px"><div><div class="va-sec" style="margin:0">Etapas do fluxo</div><div style="font-size:17px;font-weight:700">' + esc(proc.nome) + '</div><div class="va-sub">Ordem típica das etapas · clique numa etapa para ver o detalhe · <sup class="va-ind">*</sup> amostra pequena</div></div>' + visao + "</div>";
-    var palco = S.modo === "3d"
-      ? '<section class="va-card">' + cabFluxo + '<div class="va-palco" data-palco="1">' + cena(c.etapas) + '<div class="va-sub va-noprint" style="position:absolute;bottom:12px;left:18px;z-index:3;font-size:11px;color:#8f88b8">Passe o mouse para girar a cena' + (c.etapas.length > 8 ? " · mostrando 8 de " + c.etapas.length + " etapas (todas no modo Fluxo)" : "") + "</div></div></section>"
-      : '<section class="va-card">' + cabFluxo + fluxo2d(c.etapas) + "</section>";
-    var det = vazio ? "" : '<div class="va-det"><div style="margin-right:auto"><small style="text-transform:uppercase;letter-spacing:.8px">Etapa selecionada</small><b>' + esc(et.nome) + '</b><div class="va-noprint" style="margin-top:6px"><button class="va-btn mini" data-acao="ver-etapa">Ver solicitações paradas aqui</button></div></div>' +
-      "<div><small>Paradas agora</small><b>" + fmtInt(et.abertas) + "</b></div>" +
-      "<div><small>Idade mediana das paradas</small><b>" + fmtDur(et.idadeMed) + "</b></div>" +
-      '<div><small>Vencidas</small><b style="color:#ff8a80">' + fmtInt(et.vencidas) + "</b></div>" +
-      '<div title="' + esc(DEF.etapaTempo[2]) + '"><small>Tempo mediano · P85</small><b>' + ind(fmtDur(et.med), et.concluidas) + " · " + fmtDur(et.p85) + "</b></div>" +
-      "<div><small>No prazo</small><b>" + ind(fmtPct(et.pctPrazo), et.nPrazo) + "</b></div>" +
-      "<div><small>Mais tarefas paradas com</small><b style=\"font-size:14px\">" + esc(et.respTop || "—") + "</b></div></div>";
-
-    // Gargalos
+    // Linha 3: fluxo das etapas + tabela de etapas (clicar numa linha seleciona a etapa)
+    var visao = '<div role="group" aria-label="Visualização" style="display:flex;gap:6px"><button class="va-btn mini' + (S.modo === "2d" ? " on" : "") + '" data-modo="2d">Fluxo</button><button class="va-btn mini' + (S.modo === "3d" ? " on" : "") + '" data-modo="3d">3D</button></div>';
+    var cabFluxo = '<div style="display:flex;justify-content:space-between;align-items:flex-start;gap:10px;margin-bottom:10px"><div><h2>Etapas do fluxo</h2><div class="va-sub">Ordem típica das etapas · clique numa etapa para destacá-la na tabela · <sup class="va-ind">*</sup> amostra pequena</div></div>' + visao + "</div>";
+    var vis = S.modo === "3d"
+      ? '<div class="va-palco" data-palco="1">' + cena(c.etapas) + '<div style="position:absolute;bottom:12px;left:18px;z-index:3;font-size:11px;color:#8d8a9f">Passe o mouse para girar a cena' + (c.etapas.length > 8 ? " · mostrando 8 de " + c.etapas.length + " etapas (todas no modo Fluxo)" : "") + "</div></div>"
+      : fluxo2d(c.etapas);
     var rank = c.etapas.slice().sort(function (x, y) { return y.part - x.part; });
-    var gargalos = '<section class="va-card"><h2>Gargalos por etapa</h2><div class="va-sub" style="margin-bottom:8px" title="' + esc(DEF.etapaPart[2]) + '">Ordenado pela participação no tempo total (concluídas no período + tarefas paradas)</div><table><thead><tr><th>Etapa</th><th class="num">Paradas</th><th class="num">Mediana</th><th class="num">Retorno</th><th style="width:90px">% do tempo</th></tr></thead><tbody>' + rank.map(function (x) {
-      var cor = x.part >= 0.35 ? "#ff6b5e" : x.part >= 0.2 ? "#fec53e" : "#7fd1a3";
-      return "<tr><td>" + esc(x.nome) + '</td><td class="num">' + fmtInt(x.abertas) + (x.vencidas ? ' <span style="color:#ff8a80">(' + x.vencidas + ")</span>" : "") + '</td><td class="num">' + ind(fmtDur(x.med), x.concluidas) + '</td><td class="num">' + ind(fmtPct(x.pctRetorno), x.passagens) + '</td><td><div style="display:flex;align-items:center;gap:6px"><div class="va-barra" style="flex:1"><i style="width:' + Math.max(3, x.part * 100) + "%;background:" + cor + '"></i></div><span style="width:30px;text-align:right">' + fmtPct(x.part) + "</span></div></td></tr>";
-    }).join("") + '</tbody></table><div class="va-sub" style="margin-top:6px">Entre parênteses: tarefas vencidas.</div></section>';
+    var tabEtapas = c.etapas.length ? '<div style="overflow-x:auto;margin-top:14px"><table><thead><tr><th>Etapa</th><th class="num">Paradas</th><th class="num">Vencidas</th><th class="num">Idade das paradas</th><th class="num" title="' + esc(DEF.etapaTempo[2]) + '">Mediana</th><th class="num">P85</th><th class="num">No prazo</th><th class="num">Retorno</th><th>Mais paradas com</th><th style="width:150px" title="' + esc(DEF.etapaPart[2]) + '">% do tempo</th><th></th></tr></thead><tbody>' + rank.map(function (x) {
+      var cor = x.part >= 0.35 ? "var(--cr)" : x.part >= 0.2 ? "var(--at)" : "var(--ctx)";
+      return '<tr class="' + (S.etapaSel === x.nome ? "sel" : "") + '"><td><button class="va-lk" data-etapa="' + esc(x.nome) + '">' + esc(x.nome) + '</button></td><td class="num">' + fmtInt(x.abertas) + '</td><td class="num"' + (x.vencidas ? ' style="color:var(--cr-tx);font-weight:600"' : "") + ">" + fmtInt(x.vencidas) + '</td><td class="num">' + fmtDur(x.idadeMed) + '</td><td class="num">' + ind(fmtDur(x.med), x.concluidas) + '</td><td class="num">' + fmtDur(x.p85) + '</td><td class="num">' + ind(fmtPct(x.pctPrazo), x.nPrazo) + '</td><td class="num">' + ind(fmtPct(x.pctRetorno), x.passagens) + "</td><td>" + esc(x.respTop || "—") + '</td><td><div style="display:flex;align-items:center;gap:6px"><div class="va-barra" style="flex:1"><i style="width:' + Math.max(3, x.part * 100) + "%;background:" + cor + '"></i></div><span style="width:34px;text-align:right">' + fmtPct(x.part) + '</span></div></td><td class="num">' + (x.abertas ? '<button class="va-btn mini" data-acao="ver-etapa" data-nome="' + esc(x.nome) + '" title="Ver as solicitações paradas nesta etapa">Ver</button>' : "") + "</td></tr>";
+    }).join("") + '</tbody></table></div><div class="va-sub" style="margin-top:6px">Ordenada pela participação no tempo total (concluídas no período + tarefas paradas). Mediana, P85 e no prazo: tarefas concluídas no período.</div>' : "";
+    var secEtapas = '<section class="va-card" style="margin-top:16px">' + cabFluxo + vis + tabEtapas + "</section>";
 
-    // Resultados do fluxo
+    // Linha 4: resultado das concluídas + carga por analista
     var maxR = c.resultados.length ? c.resultados[0].q : 1;
-    var resultados = '<section class="va-card"><h2>Resultado das concluídas</h2><div class="va-sub" style="margin-bottom:8px">' + fmtInt(a.concluidas) + " concluídas no período</div>" + (c.resultados.length ? c.resultados.slice(0, 8).map(function (r) {
-      return '<div style="display:grid;grid-template-columns:minmax(0,1.4fr) 1fr 36px 40px;gap:8px;align-items:center;margin:6px 0;font-size:12px"><span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="' + esc(r.valor) + '">' + esc(r.valor) + '</span><div class="va-barra"><i style="width:' + (r.q / maxR * 100) + '%;background:#a99cf0"></i></div><b class="num">' + fmtInt(r.q) + '</b><span class="num" style="color:#cfc9ea">' + fmtPct(r.pct) + "</span></div>";
+    var resultados = '<section class="va-card"><h2>Resultado das concluídas</h2><div class="va-sub" style="margin-bottom:8px">' + fmtInt(a.concluidas) + " concluídas no período</div>" + (c.resultados.length ? c.resultados.slice(0, 8).map(function (r, i) {
+      return '<div style="display:grid;grid-template-columns:minmax(0,1.4fr) 1fr 40px 44px;gap:8px;align-items:center;margin:7px 0;font-size:12.5px"><span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="' + esc(r.valor) + '">' + esc(r.valor) + '</span><div class="va-barra"><i style="width:' + (r.q / maxR * 100) + "%;background:" + (i ? "var(--ctx)" : "var(--acc)") + '"></i></div><b class="num">' + fmtInt(r.q) + '</b><span class="num" style="color:var(--tx2)">' + fmtPct(r.pct) + "</span></div>";
     }).join("") : '<div class="va-sub">Nenhuma conclusão no período.</div>') + "</section>";
-
-    // Carga por analista
     var analistas = '<section class="va-card"><h2>Carga por analista</h2><div class="va-sub" style="margin-bottom:8px">Tarefas concluídas no período e paradas agora. Volume não mede desempenho: compare com o tipo de demanda. Na versão final, visível só para o grupo "' + esc(CFG.grupoRestrito + proc.nome) + '".</div>' + (c.analistas.length ? '<table><thead><tr><th>Analista</th><th class="num">Concl.</th><th class="num">Paradas</th><th class="num">Mediana</th><th class="num">No prazo</th></tr></thead><tbody>' + c.analistas.slice(0, 12).map(function (x) {
       return "<tr><td>" + esc(x.nome) + '</td><td class="num">' + fmtInt(x.concluidas) + '</td><td class="num">' + fmtInt(x.abertas) + '</td><td class="num">' + ind(fmtDur(x.med), x.concluidas) + '</td><td class="num">' + ind(fmtPct(x.pctPrazo), x.nPrazo) + "</td></tr>";
     }).join("") + "</tbody></table>" : '<div class="va-sub">Nenhuma tarefa de analista no período.</div>') +
       (c.tecnicas.n ? '<div class="va-sub" style="margin-top:8px">Fora do ranking: ' + c.tecnicas.n + " tarefas de contas técnicas (" + esc(Object.keys(c.tecnicas.contas).join(", ")) + ").</div>" : "") + "</section>";
 
-    raiz.innerHTML = '<div class="va-wrap">' + cab + status + barraFiltros + alertas + insightsHtml + secFluxo +
-      '<div class="va-grade"><div class="va-col">' + secEstoque + '</div><div class="va-centro">' + palco + det + '</div><div class="va-col">' + gargalos + resultados + analistas + "</div></div>" +
+    raiz.innerHTML = '<div class="va-wrap">' + cab + status + barraFiltros + alertas + insightsHtml + secKpis +
+      '<div class="va-l2">' + secGraf + secEstoque + "</div>" + secEtapas +
+      '<div class="va-l11">' + resultados + analistas + "</div>" +
       assuntosHtml(c) + tabelaHtml() + definicoesHtml() + adminHtml() + "</div>" + toastHtml();
   }
 
@@ -1500,11 +1529,11 @@
     var grid = "display:grid;grid-template-columns:minmax(140px,2fr) 3fr 60px 60px 90px 80px;gap:10px;align-items:center";
     var linhas = top.map(function (x) {
       var sel = S.filtros[S.campoAba] === x.valor;
-      return '<button data-valor="' + esc(x.valor) + '" aria-pressed="' + !!sel + '" style="' + grid + ";width:100%;padding:7px 8px;border-radius:10px;border:1px solid " + (sel ? "#fec53e" : "transparent") + ";background:" + (sel ? "rgba(254,197,62,.12)" : "transparent") + ';color:#f4f2fb;font:13px Inter,Segoe UI,sans-serif;text-align:left;cursor:pointer"><span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="' + esc(x.valor) + '">' + esc(x.valor) + '</span><span class="va-barra"><i style="width:' + (x.q / max * 100) + '%;background:#fec53e"></i></span><b class="num">' + fmtInt(x.q) + '</b><span class="num" style="color:#cfc9ea">' + fmtPct(x.pct) + '</span><span class="num" style="color:#cfc9ea">' + ind(fmtDur(x.lead), x.nLead) + '</span><span class="num" style="color:' + (x.pctAtraso ? "#ff8a80" : "#cfc9ea") + '">' + fmtPct(x.pctAtraso) + "</span></button>";
+      return '<button data-valor="' + esc(x.valor) + '" aria-pressed="' + !!sel + '" style="' + grid + ";width:100%;padding:7px 8px;border-radius:10px;border:1px solid " + (sel ? "var(--acc)" : "transparent") + ";background:" + (sel ? "var(--acc-bg)" : "transparent") + ';color:var(--tx);font:13px Inter,Segoe UI,sans-serif;text-align:left;cursor:pointer"><span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="' + esc(x.valor) + '">' + esc(x.valor) + '</span><span class="va-barra"><i style="width:' + (x.q / max * 100) + '%;background:var(--acc)"></i></span><b class="num">' + fmtInt(x.q) + '</b><span class="num" style="color:var(--tx2)">' + fmtPct(x.pct) + '</span><span class="num" style="color:var(--tx2)">' + ind(fmtDur(x.lead), x.nLead) + '</span><span class="num" style="color:' + (x.pctAtraso ? "var(--cr-tx)" : "var(--tx2)") + '">' + fmtPct(x.pctAtraso) + "</span></button>";
     }).join("");
     var resto = d.length > 10 ? '<div class="va-sub" style="margin-top:6px">+ ' + (d.length - 10) + " outros valores (todos no Excel)</div>" : "";
     return '<section class="va-card" style="margin-top:16px"><div style="display:flex;flex-wrap:wrap;justify-content:space-between;gap:10px;align-items:baseline"><div><h2>Do que tratam as solicitações</h2><div class="va-sub">Entradas no período (' + esc(rotuloPeriodo()) + ') · clique num valor para filtrar o painel inteiro</div></div><div role="group" aria-label="Campo analisado" style="display:flex;flex-wrap:wrap;gap:6px">' + abas + "</div></div>" +
-      '<div style="' + grid + ';padding:10px 8px 4px;font-size:11px;color:#bdb6e0"><span>Valor</span><span></span><span class="num">Qtd.</span><span class="num">%</span><span class="num">Lead time med.</span><span class="num">Com vencida</span></div>' +
+      '<div style="' + grid + ';padding:10px 8px 4px;font-size:11px;color:var(--tx2)"><span>Valor</span><span></span><span class="num">Qtd.</span><span class="num">%</span><span class="num">Lead time med.</span><span class="num">Com vencida</span></div>' +
       (linhas || '<div class="va-sub" style="padding:8px">Nenhuma entrada no período.</div>') + resto + nums + "</section>";
   }
 
@@ -1529,7 +1558,7 @@
       (S.tabEtapa ? '<button class="va-btn mini on" data-acao="limpar-etapa-tab">Etapa: ' + esc(S.tabEtapa) + " ✕</button>" : "") +
       (S.busca ? '<button class="va-btn mini" data-acao="limpar-busca">Limpar busca</button>' : "") + "</div>";
     var tab = rows.length ? '<div style="overflow-x:auto"><table><thead><tr><th>Nº</th><th>Abertura</th><th>Conclusão</th><th>Situação</th><th>Etapa atual</th><th>Responsável</th><th class="num">Lead time / idade</th><th class="num">Na etapa atual</th><th>Prazo</th><th class="num">Retornos</th></tr></thead><tbody>' + pag.map(function (r) {
-      return "<tr><td>" + linkSol(r.s) + "</td><td>" + fmtData(r.inicio) + "</td><td>" + fmtData(r.fim) + "</td><td>" + r.situacao + "</td><td>" + esc(r.etapa) + "</td><td>" + esc(r.resp) + '</td><td class="num">' + fmtDur(r.tempo) + '</td><td class="num">' + (r.s.ativo ? fmtDur(r.tempoEtapa) : "–") + "</td><td>" + (r.vencida ? '<span style="color:#ff8a80">Vencida</span>' : r.s.ativo ? "Em dia" : "–") + '</td><td class="num">' + (r.retornos || "") + "</td></tr>";
+      return "<tr><td>" + linkSol(r.s) + "</td><td>" + fmtData(r.inicio) + "</td><td>" + fmtData(r.fim) + "</td><td>" + r.situacao + "</td><td>" + esc(r.etapa) + "</td><td>" + esc(r.resp) + '</td><td class="num">' + fmtDur(r.tempo) + '</td><td class="num">' + (r.s.ativo ? fmtDur(r.tempoEtapa) : "–") + "</td><td>" + (r.vencida ? '<span style="color:var(--cr-tx)">Vencida</span>' : r.s.ativo ? "Em dia" : "–") + '</td><td class="num">' + (r.retornos || "") + "</td></tr>";
     }).join("") + "</tbody></table></div>" : '<div class="va-sub" style="padding:8px">Nenhuma solicitação encontrada.</div>';
     var nav = rows.length > porPag ? '<div class="va-noprint" style="display:flex;gap:8px;align-items:center;margin-top:8px;font-size:12px"><button class="va-btn mini" data-acao="pag-ant"' + (S.pag ? "" : " disabled") + '>‹ Anterior</button><span>Página ' + (S.pag + 1) + " de " + paginas + " · " + fmtInt(rows.length) + ' solicitações</span><button class="va-btn mini" data-acao="pag-prox"' + (S.pag < paginas - 1 ? "" : " disabled") + ">Próxima ›</button></div>" : '<div class="va-sub" style="margin-top:6px">' + fmtInt(rows.length) + " solicitações</div>";
     return '<section class="va-card" id="va-tabela" style="margin-top:16px"><h2>Solicitações</h2><div class="va-sub">Entradas no período e todas em andamento. O número abre a solicitação no Zeev. Lista completa no Excel.</div>' + ctrl + tab + nav + "</section>";
@@ -1550,9 +1579,9 @@
     if (!proc) return "";
     var flow = proc.flowId, auto = modoAutomatico(flow);
     var texto = (camposManuais(flow) || camposDoProcesso(flow).concat(camposNumericos(flow))).map(function (x) { return x.campo + (x.rotulo !== x.campo ? "=" + x.rotulo : ""); }).join(", ");
-    var est = "width:100%;margin-top:6px;border-radius:10px;border:1px solid rgba(254,197,62,.45);background:#241f42;color:#fff;padding:8px;font:13px Consolas,monospace";
-    var campos = '<form data-acao="campos" style="display:flex;flex-wrap:wrap;gap:8px;margin-top:8px;align-items:flex-end"><label style="flex:1 1 420px;font-size:12px;color:#cfc9ea">' + (auto ? "Campos descobertos automaticamente (categorias e números). Para fixar uma lista ou renomear, edite e salve. Deixe vazio e salve para voltar à descoberta automática. " : "Lista configurada. Deixe vazio e salve para usar a descoberta automática. ") + 'Nomes técnicos separados por vírgula; use nome=Rótulo. Números (ex.: quantidade, nota) são somados e tirados a média; datas e tabelas são ignoradas. Nunca nome, CPF, e-mail, telefone, dados bancários ou de saúde.<textarea name="lista" rows="2" style="' + est + '">' + esc(texto) + '</textarea></label><button class="va-btn" type="submit">Salvar e atualizar</button></form>';
-    var sla = '<form data-acao="sla" style="display:flex;gap:8px;align-items:flex-end;margin-top:12px"><label style="font-size:12px;color:#cfc9ea">SLA do processo (dias corridos, da abertura à conclusão). Vazio = usar o prazo das tarefas. Fica salvo só neste navegador; para valer para todos, copie para CFG.slaPorProcesso.<input class="va-in" name="sla" inputmode="decimal" value="' + (slaDias() || "") + '" style="display:block;margin-top:6px;width:120px"></label><button class="va-btn" type="submit">Salvar</button></form>';
+    var est = "width:100%;margin-top:6px;border-radius:10px;border:1px solid var(--borda2);background:var(--campo);color:var(--tx);padding:8px;font:13px Consolas,monospace";
+    var campos = '<form data-acao="campos" style="display:flex;flex-wrap:wrap;gap:8px;margin-top:8px;align-items:flex-end"><label style="flex:1 1 420px;font-size:12px;color:var(--tx2)">' + (auto ? "Campos descobertos automaticamente (categorias e números). Para fixar uma lista ou renomear, edite e salve. Deixe vazio e salve para voltar à descoberta automática. " : "Lista configurada. Deixe vazio e salve para usar a descoberta automática. ") + 'Nomes técnicos separados por vírgula; use nome=Rótulo. Números (ex.: quantidade, nota) são somados e tirados a média; datas e tabelas são ignoradas. Nunca nome, CPF, e-mail, telefone, dados bancários ou de saúde.<textarea name="lista" rows="2" style="' + est + '">' + esc(texto) + '</textarea></label><button class="va-btn" type="submit">Salvar e atualizar</button></form>';
+    var sla = '<form data-acao="sla" style="display:flex;gap:8px;align-items:flex-end;margin-top:12px"><label style="font-size:12px;color:var(--tx2)">SLA do processo (dias corridos, da abertura à conclusão). Vazio = usar o prazo das tarefas. Fica salvo só neste navegador; para valer para todos, copie para CFG.slaPorProcesso.<input class="va-in" name="sla" inputmode="decimal" value="' + (slaDias() || "") + '" style="display:block;margin-top:6px;width:120px"></label><button class="va-btn" type="submit">Salvar</button></form>';
     var diag = CFG.diagnostico && S.diag ? '<details style="margin-top:12px"><summary style="cursor:pointer;font-size:12px">Diagnóstico da API (só nomes de campos, sem valores)</summary><div class="va-diag">' + esc(JSON.stringify(S.diag, null, 2)) + "</div></details>" : "";
     return '<details class="va-card va-noprint" style="margin-top:16px"><summary style="cursor:pointer;font-weight:600">Administração do painel</summary>' + campos + sla + diag + "</details>";
   }
@@ -1564,7 +1593,7 @@
   function dataInput(d) { var z = new Date(d.getTime() - d.getTimezoneOffset() * 60000); return z.toISOString().slice(0, 10); }
   function filtrosHtml(chips) {
     var cs = lista()[S.proc] ? camposDoProcesso(lista()[S.proc].flowId) : [];
-    var est = "height:38px;padding:0 10px;border-radius:10px;border:1px solid rgba(254,197,62,.45);background:#241f42;color:#fff;font:600 13px Inter,Segoe UI,sans-serif";
+    var est = "height:38px;padding:0 10px;border-radius:10px;border:1px solid var(--borda2);background:var(--campo);color:var(--tx);font:600 13px Inter,Segoe UI,sans-serif";
     var datas = (S.datasAbertas || S.periodo === "custom") ? '<form data-acao="datas" style="display:flex;gap:6px;align-items:flex-end;flex-wrap:wrap"><label class="va-sub" style="display:flex;flex-direction:column;gap:4px;font-size:11px">De<input type="date" name="de" value="' + dataInput(S.de) + '" style="' + est + '"></label><label class="va-sub" style="display:flex;flex-direction:column;gap:4px;font-size:11px">Até<input type="date" name="ate" value="' + dataInput(S.ate) + '" style="' + est + '"></label><button class="va-btn" type="submit" style="height:38px">Aplicar</button></form>' : "";
     var usados = S.linhas.filter(Boolean);
     var selects = S.sol.length && cs.length ? S.linhas.map(function (campo, i) {
@@ -1574,7 +1603,7 @@
       var atual = campo ? S.filtros[campo] || "" : "";
       var vals = campo ? valoresDoCampo(campo) : [];
       if (atual && !vals.some(function (v) { return v.valor === atual; })) vals.unshift({ valor: atual, q: 0 });
-      var selValor = '<select data-linha-valor="' + i + '" aria-label="Valor do campo ' + (i + 1) + '"' + (campo ? "" : " disabled") + ' style="' + est + ";min-width:170px;max-width:240px" + (atual ? ";border-color:#fec53e;background:#3d3424" : "") + '"><option value="">Todos</option>' + vals.map(function (v) { return '<option value="' + esc(v.valor) + '"' + (v.valor === atual ? " selected" : "") + ">" + esc(v.valor) + " (" + v.q + ")</option>"; }).join("") + "</select>";
+      var selValor = '<select data-linha-valor="' + i + '" aria-label="Valor do campo ' + (i + 1) + '"' + (campo ? "" : " disabled") + ' style="' + est + ";min-width:170px;max-width:240px" + (atual ? ";border-color:var(--acc-txt);background:var(--acc-bg)" : "") + '"><option value="">Todos</option>' + vals.map(function (v) { return '<option value="' + esc(v.valor) + '"' + (v.valor === atual ? " selected" : "") + ">" + esc(v.valor) + " (" + v.q + ")</option>"; }).join("") + "</select>";
       return '<div style="display:flex;flex-direction:column;gap:4px"><span class="va-sub" style="font-size:11px">Campo ' + (i + 1) + '</span><div style="display:flex;gap:6px"><select data-linha-campo="' + i + '" aria-label="Campo ' + (i + 1) + '" style="' + est + ';min-width:160px;max-width:220px">' + opcCampos + "</select>" + selValor +
         (S.linhas.length > 1 ? '<button class="va-btn" data-acao="remover-linha" data-i="' + i + '" aria-label="Remover campo ' + (i + 1) + '" style="height:38px;padding:0 10px">✕</button>' : "") + "</div></div>";
     }).join("") + (S.linhas.length < 4 && usados.length < cs.length ? '<button class="va-btn" data-acao="adicionar-linha" style="height:38px">+ Campo</button>' : "") : "";
@@ -1614,7 +1643,8 @@
       else if (a === "adicionar-linha") { S.linhas.push(""); desenhar(); }
       else if (a === "remover-linha") { var rm = S.linhas.splice(+b.dataset.i, 1)[0]; if (rm) delete S.filtros[rm]; if (!S.linhas.length) S.linhas = [""]; S.etapaSel = null; S.pag = 0; desenhar(); }
       else if (a === "personalizado") { S.datasAbertas = !S.datasAbertas; desenhar(); }
-      else if (a === "ver-etapa") { S.tabEtapa = S.etapaSel; S.pag = 0; S.ordem = "etapa"; desenhar(); var t = raiz.querySelector("#va-tabela"); if (t) t.scrollIntoView({ behavior: "smooth" }); }
+      else if (a === "ins-todos") { S.insTodos = !S.insTodos; desenhar(); }
+      else if (a === "ver-etapa") { S.tabEtapa = b.dataset.nome || S.etapaSel; S.pag = 0; S.ordem = "etapa"; desenhar(); var t = raiz.querySelector("#va-tabela"); if (t) t.scrollIntoView({ behavior: "smooth" }); }
       else if (a === "limpar-etapa-tab") { S.tabEtapa = null; S.pag = 0; desenhar(); }
       else if (a === "limpar-busca") { S.busca = ""; S.pag = 0; desenhar(); }
       else if (a === "pag-ant") { S.pag = Math.max(0, S.pag - 1); desenhar(); }
@@ -1633,6 +1663,7 @@
         if (c2) { if (ev.target.value) S.filtros[c2] = ev.target.value; else delete S.filtros[c2]; }
         S.etapaSel = null; S.pag = 0; desenhar(); return;
       }
+      if (ev.target.dataset.acao === "tema") { try { localStorage.setItem(CHAVE + ":tema", ev.target.value); } catch (e) {} aplicarTema(); return; }
       if (ev.target.dataset.acao === "mes") { if (ev.target.value) { definirMes(ev.target.value); S.datasAbertas = false; S.etapaSel = null; aplicarPeriodo(); } return; }
       if (ev.target.dataset.acao === "ordem") { S.ordem = ev.target.value; S.pag = 0; desenhar(); return; }
       if (ev.target.dataset.acao === "processo") { S.proc = +ev.target.value; marcarEndereco(lista()[S.proc].flowId); carregar(); }
