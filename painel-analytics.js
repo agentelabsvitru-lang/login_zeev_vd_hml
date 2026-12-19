@@ -1,4 +1,4 @@
-// Painel de analytics de processos no Zeev (v0.10 - teste em homologação)
+// Painel de analytics de processos no Zeev (v0.11 - teste em homologação)
 // Automação de Processos Vitru
 // Abre em qualquer tela do Zeev pelo endereço com #analytics, por exemplo:
 //   https://hmlvitru.zeev.it/my/services#analytics
@@ -8,11 +8,20 @@
 //   https://hmlvitru.zeev.it/my/services#analytics=106&admin
 //   (o modo admin só organiza a tela; não é controle de acesso)
 // Carregar no Código customizado:
-//   <script src="https://agentelabsvitru-lang.github.io/login_zeev_vd_hml/painel-analytics.js?v=10" defer></script>
+//   <script src="https://agentelabsvitru-lang.github.io/login_zeev_vd_hml/painel-analytics.js?v=11" defer></script>
 //
 // SEGURANÇA: este arquivo é público (GitHub Pages). Nunca coloque token aqui.
 // Nesta versão de teste, a API é chamada com a sessão de quem está logado,
 // então cada pessoa vê só o que o Zeev já permite que ela veja.
+//
+// O QUE MUDOU NA v0.11
+// - Solicitante x analista: quem abriu é identificado pelo requester (nome, id, usuário ou e-mail) e, na falta
+//   dele, por quem executou a primeira tarefa. Cada tarefa ganha um papel: Analista, Solicitante, Etapa do
+//   solicitante, Fila do grupo, Conta técnica ou Sistema.
+// - Quem atendeu cada etapa: no painel (etapa selecionada e botão "Etapas" em cada solicitação), na carga por
+//   analista (etapas que atendeu), no Excel resumo (aba "Etapa x Analista"), no Excel analítico (colunas
+//   "Quem atendeu - etapa" e "Tempo - etapa", aba Tarefas com papel) e no PDF.
+// - Excel analítico sem campos de tabela (histórico); CFG.analiticoIncluiTabelas = true para incluir.
 //
 // O QUE MUDOU NA v0.10 (a partir dos painéis de Falhas, Assinador Digital e Alteração de Acesso)
 // - Etapas do solicitante (complementar, validar, avaliar) detectadas pelo executor = solicitante: marcadas
@@ -69,7 +78,7 @@
 
   // ======================= CONFIGURAÇÃO =======================
   var CFG = {
-    versao: "0.10-teste",
+    versao: "0.11-teste",
     gatilho: "#analytics",
     // Processos que já aparecem no seletor. Outros podem ser abertos pelo campo "Código"
     // ou pelo endereço #analytics=CODIGO, e ficam guardados neste navegador.
@@ -141,6 +150,8 @@
     // está logado, então só sai o que a pessoa já pode ver no Zeev. Mude para false para excluir os
     // campos que batem com camposSensiveis.
     analiticoIncluiPessoais: true,
+    // Campos de tabela (grids, como o histórico) ficam fora do Excel analítico. true para incluir.
+    analiticoIncluiTabelas: false,
     // Comparação com o período anterior só até este tamanho (acima disso, a carga dobraria).
     maxDiasComparacao: 92,
     // Maior intervalo aceito no filtro personalizado.
@@ -235,8 +246,14 @@
   function nomeExecutor(v) {
     if (!v) return null;
     if (typeof v === "string") return v;
-    return v.name || v.nome || v.username || v.email || null;
+    return v.name || v.fullName || v.nome || v.username || v.email || null;
   }
+  // Identificadores de uma pessoa (id, usuário, e-mail), para comparar executor e solicitante sem depender do nome.
+  function idsPessoa(o) {
+    if (!o || typeof o !== "object") return [];
+    return [o.id, o.uid, o.userId, o.username, o.login, o.email].filter(function (x) { return x != null && x !== ""; }).map(function (x) { return String(x).toLowerCase(); });
+  }
+  function cruza(a, b) { return a.some(function (x) { return b.indexOf(x) > -1; }); }
   function usuarioLogado() {
     var h = document.querySelector("#crudList h2");
     var m = h && h.textContent.match(/Ol[áa],\s*(.+)/);
@@ -260,6 +277,7 @@
     descobertos: {},
     grade: {},
     aval: {},
+    detalhe: {},
     modo: "2d",
     busca: "",
     ordem: "idade",
@@ -402,13 +420,16 @@
       var ativo = pega(i, CAMPOS.ativo);
       if (ativo === null) ativo = !fim;
       var resOrig = String(pega(i, CAMPOS.resultado) || "").trim();
-      var solicitante = nomeExecutor(pega(i, CAMPOS.solicitante));
+      // Quem abriu: campo requester (nome, id, usuário ou e-mail); na falta dele, quem executou a primeira tarefa.
+      var reqObj = pega(i, ["requester"]);
+      var solicitante = nomeExecutor(pega(i, CAMPOS.solicitante)) || nomeExecutor(reqObj);
+      var reqIds = idsPessoa(reqObj);
       var res = resOrig.toLowerCase();
       var tarefas = (pega(i, CAMPOS.tarefas) || []).map(function (t) {
         var ti = data(pega(t, CAMPOS.tInicio)), tf = data(pega(t, CAMPOS.tFim)), tp = data(pega(t, CAMPOS.tPrazo));
         var noPrazo = pega(t, CAMPOS.tNoPrazo);
         var atrasada = !tf ? (tp ? agora > tp : noPrazo === false) : (typeof noPrazo === "boolean" ? !noPrazo : (tp ? tf > tp : false));
-        var exec = nomeExecutor(pega(t, CAMPOS.tExecutor)), fila = 0;
+        var exec = nomeExecutor(pega(t, CAMPOS.tExecutor)), fila = 0, execIds = idsPessoa(t.executor);
         if (!exec && !tf) {
           // Tarefa aberta com mais de um responsável = fila de grupo, ainda sem dono.
           var resp = pega(t, CAMPOS.tResponsaveis);
@@ -420,10 +441,16 @@
           etapa: etapa, inicio: ti, fim: tf, prazo: tp, atrasada: atrasada, executor: exec, aberta: !tf, fila: fila,
           sistema: CFG.etapasSistema.indexOf(etapa) > -1,
           tecnico: !!exec && CFG.contasTecnicas.test(exec),
-          porSolicitante: !!exec && !!solicitante && mesmoNome(exec, solicitante),
+          porSolicitante: (!!exec && !!solicitante && mesmoNome(exec, solicitante)) || cruza(execIds, reqIds),
           retorno: false
         };
       }).sort(function (a, b) { return (a.inicio || 0) - (b.inicio || 0); });
+      // Reserva: só quando a primeira tarefa é a abertura (concluída até 5 minutos depois da criação),
+      // para não tomar um analista por solicitante.
+      if (!solicitante) {
+        var t0 = tarefas.find(function (t) { return !t.sistema && t.executor; });
+        if (t0 && ini && t0.fim && t0.inicio && Math.abs(t0.inicio - ini) <= 60000 && t0.fim - ini <= 300000) { solicitante = t0.executor; tarefas.forEach(function (t) { if (t.executor && mesmoNome(t.executor, solicitante)) t.porSolicitante = true; }); }
+      }
       // Retorno: a solicitação volta a uma etapa depois de passar por outra (A → B → A).
       // A mesma etapa repetida em seguida (A → A: encaminhamento, troca de responsável) e tarefas
       // paralelas não contam como retorno.
@@ -461,7 +488,7 @@
         retornos: retornos,
         etapaAtual: atual ? atual.etapa : (ativo ? "—" : (cancelada ? "Cancelada" : "Concluída")),
         tarefaAtual: atual,
-        responsavel: atual ? (atual.porSolicitante ? "Solicitante" : atual.fila ? "Fila do grupo (" + atual.fila + ")" : atual.executor) : null,
+        responsavel: atual ? atual.executor : null,
         atrasada: abertas.some(function (t) { return t.atrasada; }),
         campos: campos
       };
@@ -666,13 +693,8 @@
   }
 
   // ======================= CÁLCULOS =======================
-  function plural(n, um, varios) { return fmtInt(n) + " " + (n === 1 ? um : varios); }
-  function calcular() {
-    var agora = new Date(), de = S.de, ate = S.ate, H = CFG.historicoDias * DIA;
-    var pa = periodoAnterior();
-    var todos = filtrados(), sla = slaDias(), flow = lista()[S.proc].flowId, av = S.aval[flow];
-
-    // Papel de cada etapa: do solicitante quando ele mesmo executa a maior parte das tarefas.
+  // Papel de cada etapa: do solicitante quando ele mesmo executa 60% ou mais das tarefas.
+  function papelEtapas() {
     var papel = {};
     S.sol.forEach(function (s) {
       s.tarefas.forEach(function (t) {
@@ -681,7 +703,33 @@
         p.tot++; if (t.porSolicitante) p.sol++;
       });
     });
-    function ehSol(n) { var p = papel[n]; return CFG.etapasSolicitante.indexOf(n) > -1 || (!!p && p.tot >= 3 && p.sol / p.tot >= 0.6); }
+    S.papel = papel;
+  }
+  function ehSol(n) { var p = (S.papel || {})[n]; return CFG.etapasSolicitante.indexOf(n) > -1 || (!!p && p.tot >= 3 && p.sol / p.tot >= 0.6); }
+  // Papel de quem executou uma tarefa, pela identidade da pessoa.
+  function papelTarefa(t) {
+    if (t.sistema) return "Sistema";
+    if (t.porSolicitante) return "Solicitante";
+    if (t.aberta && t.fila) return "Fila do grupo";
+    if (t.tecnico) return "Conta técnica";
+    if (ehSol(t.etapa)) return "Etapa do solicitante";
+    return t.executor ? "Analista" : "";
+  }
+  function quemTarefa(t) { return t.aberta && t.fila ? "Fila do grupo (" + t.fila + " pessoas)" : t.executor || ""; }
+  // Com quem a solicitação está agora: aguardando o solicitante, na fila do grupo ou com um analista.
+  function comQuem(s) {
+    var t = s.tarefaAtual;
+    if (!s.ativo || !t) return "";
+    if (t.porSolicitante || ehSol(t.etapa)) return "Aguardando o solicitante";
+    if (t.fila) return "Fila do grupo (" + t.fila + " pessoas)";
+    return t.executor || "";
+  }
+  function plural(n, um, varios) { return fmtInt(n) + " " + (n === 1 ? um : varios); }
+  function calcular() {
+    var agora = new Date(), de = S.de, ate = S.ate, H = CFG.historicoDias * DIA;
+    var pa = periodoAnterior();
+    var todos = filtrados(), sla = slaDias(), flow = lista()[S.proc].flowId, av = S.aval[flow];
+
     // Tempo da solicitação passado em etapas do solicitante (para separar o tempo com a equipe).
     function tempoSol(s) {
       return soma(s.tarefas.filter(function (t) { return !t.sistema && ehSol(t.etapa) && t.inicio; }).map(function (t) { return dias(t.inicio, t.fim || agora); }));
@@ -736,7 +784,7 @@
     // Etapas: paradas e vencidas contam solicitações (não tarefas); fila de grupo e solicitante separados.
     var mapa = {}, ordem = [];
     function reg(nome) {
-      if (!mapa[nome]) { mapa[nome] = { pos: [], dur: [], comPrazo: 0, noPrazo: 0, abertas: {}, vencidas: {}, idades: [], passagens: 0, retornos: 0, resp: {}, fila: 0 }; ordem.push(nome); }
+      if (!mapa[nome]) { mapa[nome] = { pos: [], dur: [], comPrazo: 0, noPrazo: 0, abertas: {}, vencidas: {}, idades: [], passagens: 0, retornos: 0, resp: {}, fila: 0, an: {} }; ordem.push(nome); }
       return mapa[nome];
     }
     var pisoP = new Date(de.getTime() - H);
@@ -759,6 +807,12 @@
           if (t.prazo) { e.comPrazo++; if (!t.atrasada) e.noPrazo++; }
         }
         if (entre(t.inicio, de, ate)) { e.passagens++; if (t.retorno) e.retornos++; }
+        // Quem atendeu: só analistas (sem solicitante, conta técnica ou fila de grupo).
+        if (papelTarefa(t) === "Analista" && ((t.aberta && s.ativo) || (!t.aberta && entre(t.fim, de, ate)))) {
+          var x = e.an[t.executor] || (e.an[t.executor] = { nome: t.executor, concl: 0, ab: 0, dur: [], comPrazo: 0, noPrazo: 0 });
+          if (t.aberta) x.ab++;
+          else { x.concl++; if (t.inicio) x.dur.push(dias(t.inicio, t.fim)); if (t.prazo) { x.comPrazo++; if (!t.atrasada) x.noPrazo++; } }
+        }
       });
     });
     var etapas = ordem.map(function (k) {
@@ -770,7 +824,9 @@
         concluidas: e.dur.length, med: quantil(e.dur, 0.5), p85: quantil(e.dur, 0.85),
         pctPrazo: e.comPrazo ? e.noPrazo / e.comPrazo : null, nPrazo: e.comPrazo,
         passagens: e.passagens, pctRetorno: e.passagens ? e.retornos / e.passagens : null,
-        tempo: soma(e.dur) + soma(e.idades), respTop: respTop
+        tempo: soma(e.dur) + soma(e.idades), respTop: respTop,
+        porAnalista: Object.keys(e.an).map(function (n) { var x = e.an[n]; return { nome: n, concl: x.concl, ab: x.ab, med: quantil(x.dur, 0.5), p85: quantil(x.dur, 0.85), pctPrazo: x.comPrazo ? x.noPrazo / x.comPrazo : null, nPrazo: x.comPrazo }; })
+          .sort(function (a, b) { return (b.concl + b.ab) - (a.concl + a.ab); })
       };
     }).filter(function (e) { return e.abertas || e.concluidas || e.passagens; })
       .sort(function (a, b) { return a.pos - b.pos; });
@@ -782,20 +838,22 @@
     var am = {}, tec = { n: 0, contas: {} }, filaN = 0;
     todos.forEach(function (s) {
       s.tarefas.forEach(function (t) {
-        if (t.sistema || ehSol(t.etapa) || t.porSolicitante || CFG.etapasForaDaCarga.indexOf(t.etapa) > -1) return;
+        if (t.sistema || t.porSolicitante || ehSol(t.etapa) || CFG.etapasForaDaCarga.indexOf(t.etapa) > -1) return;
         var conta = (t.aberta && s.ativo) || (!t.aberta && entre(t.fim, de, ate));
         if (!conta) return;
         if (t.aberta && t.fila) { filaN++; return; }
         if (!t.executor) return;
         if (t.tecnico) { tec.n++; tec.contas[t.executor] = 1; return; }
-        var a = am[t.executor] || (am[t.executor] = { nome: t.executor, concluidas: 0, abertas: 0, dur: [], comPrazo: 0, noPrazo: 0 });
+        var a = am[t.executor] || (am[t.executor] = { nome: t.executor, concluidas: 0, abertas: 0, dur: [], comPrazo: 0, noPrazo: 0, etapas: {} });
+        a.etapas[t.etapa] = (a.etapas[t.etapa] || 0) + 1;
         if (t.aberta) a.abertas++;
         else { a.concluidas++; if (t.inicio) a.dur.push(dias(t.inicio, t.fim)); if (t.prazo) { a.comPrazo++; if (!t.atrasada) a.noPrazo++; } }
       });
     });
     var analistas = Object.keys(am).map(function (k) {
       var a = am[k];
-      return { nome: a.nome, concluidas: a.concluidas, abertas: a.abertas, med: quantil(a.dur, 0.5), pctPrazo: a.comPrazo ? a.noPrazo / a.comPrazo : null, nPrazo: a.comPrazo };
+      return { nome: a.nome, concluidas: a.concluidas, abertas: a.abertas, med: quantil(a.dur, 0.5), pctPrazo: a.comPrazo ? a.noPrazo / a.comPrazo : null, nPrazo: a.comPrazo,
+        etapas: Object.keys(a.etapas).sort(function (x, y) { return a.etapas[y] - a.etapas[x]; }).map(function (x) { return [x, a.etapas[x]]; }) };
     }).sort(function (a, b) { return (b.concluidas + b.abertas) - (a.concluidas + a.abertas); });
 
     // Série: entradas, conclusões e em andamento no fim de cada intervalo
@@ -917,6 +975,7 @@
         } else throw e;
       }
       S.sol = normalizar(S.brutos);
+      papelEtapas();
       S.consultadoEm = new Date();
       var auto = modoAutomatico(proc.flowId);
       var base = auto ? (S.descobertos[proc.flowId] || []).map(function (n) { return { campo: n, rotulo: rotuloAuto(n) }; }) : camposManuais(proc.flowId);
@@ -957,6 +1016,9 @@
       camposDeCategoria: camposDoProcesso(flow).map(function (c) { return c.campo; }),
       camposNumericos: camposNumericos(flow).map(function (c) { return c.campo; }),
       executorEncontrado: !!nomeExecutor(pega(tc, CAMPOS.tExecutor)),
+      solicitanteNaApi: brutos.filter(function (b) { return !!(nomeExecutor(pega(b, CAMPOS.solicitante)) || nomeExecutor(pega(b, ["requester"]))); }).length + " de " + brutos.length,
+      camposDoSolicitante: (function () { var r = pega(i, ["requester"]); return r && typeof r === "object" ? Object.keys(r) : typeof r; })(),
+      etapasDoSolicitante: Object.keys(S.papel || {}).filter(ehSol),
       prazoDaTarefaEncontrado: !!pega(tc, CAMPOS.tPrazo),
       slaDoProcessoConfigurado: slaDias()
     };
@@ -977,7 +1039,7 @@
       return {
         s: s, id: s.id, link: s.link, inicio: s.inicio, fim: s.fim,
         situacao: s.ativo ? "Em andamento" : s.cancelada ? "Cancelada" : "Concluída",
-        etapa: s.etapaAtual, resp: s.responsavel || "",
+        etapa: s.etapaAtual, resp: comQuem(s), solicitante: s.solicitante || "",
         tempo: s.inicio ? dias(s.inicio, s.ativo ? agora : (s.fim || agora)) : null,
         tempoEtapa: t && t.inicio ? dias(t.inicio, agora) : null,
         vencida: s.atrasada, retornos: s.retornos
@@ -989,18 +1051,20 @@
     var cab = [["Painel de analytics - " + proc.nome], ["Período: " + rotuloPeriodo()], ["Exportado por " + usuarioLogado() + " em " + fmtDataHora(new Date()) + " - USO INTERNO"], []];
     if (temFiltros()) cab.splice(2, 0, ["Filtros: " + textoFiltros()]);
     var camposForm = camposDoProcesso(proc.flowId);
-    var sol = cab.concat([["ID", "Link", "Abertura", "Conclusão", "Situação", "Etapa atual", "Responsável atual", "Lead time ou idade (dias)", "Tempo na etapa atual (dias)", "Tarefa vencida", "Retornos"].concat(camposForm.map(function (f) { return f.rotulo; }))])
+    var sol = cab.concat([["ID", "Link", "Abertura", "Conclusão", "Situação", "Solicitante", "Etapa atual", "Com quem está", "Lead time ou idade (dias)", "Tempo na etapa atual (dias)", "Tarefa vencida", "Retornos"].concat(camposForm.map(function (f) { return f.rotulo; }))])
       .concat(linhasTabela().map(function (r) {
-        return [r.id, r.link || "", fmtData(r.inicio), fmtData(r.fim), r.situacao, r.etapa, r.resp, dur2(r.tempo), dur2(r.tempoEtapa), r.vencida ? "Sim" : "Não", r.retornos].concat(camposForm.map(function (f) { return valorCampo(r.s, f.campo); }));
+        return [r.id, r.link || "", fmtData(r.inicio), fmtData(r.fim), r.situacao, r.solicitante, r.etapa, r.resp, dur2(r.tempo), dur2(r.tempoEtapa), r.vencida ? "Sim" : "Não", r.retornos].concat(camposForm.map(function (f) { return valorCampo(r.s, f.campo); }));
       }));
     var dist = cab.concat([["Campo", "Valor", "Entradas", "%", "Lead time mediano (dias)", "Concluídas usadas no lead time", "% com tarefa vencida", "Nota média", "Avaliações"]]);
     camposForm.forEach(function (f) { distribuicao(f.campo).forEach(function (d) { dist.push([f.rotulo, d.valor, d.q, pct2(d.pct), dur2(d.lead), d.nLead, pct2(d.pctAtraso), d.nota == null ? "" : +d.nota.toFixed(2), d.nNota]); }); });
     var et = cab.concat([["Etapa", "Do solicitante", "Em andamento", "Vencidas", "Idade mediana das abertas (dias)", "Concluídas no período", "Tempo mediano (dias)", "Tempo P85 (dias)", "% no prazo", "Passagens no período", "% retorno", "% do tempo"]]).concat(c.etapas.map(function (e) {
       return [e.nome, e.solicitante ? "Sim" : "Não", e.abertas, e.vencidas, dur2(e.idadeMed), e.concluidas, dur2(e.med), dur2(e.p85), pct2(e.pctPrazo), e.passagens, pct2(e.pctRetorno), pct2(e.part)];
     }));
-    var an = cab.concat([["Analista", "Tarefas concluídas no período", "Tarefas abertas agora", "Tempo mediano (dias)", "% no prazo"]]).concat(c.analistas.map(function (x) {
-      return [x.nome, x.concluidas, x.abertas, dur2(x.med), pct2(x.pctPrazo)];
+    var an = cab.concat([["Analista", "Tarefas concluídas no período", "Tarefas abertas agora", "Tempo mediano (dias)", "% no prazo", "Etapas que atendeu"]]).concat(c.analistas.map(function (x) {
+      return [x.nome, x.concluidas, x.abertas, dur2(x.med), pct2(x.pctPrazo), x.etapas.map(function (e) { return e[0] + " (" + e[1] + ")"; }).join(" | ")];
     }));
+    var ea = cab.concat([["Etapa", "Etapa do solicitante", "Analista", "Tarefas concluídas no período", "Tarefas abertas agora", "Tempo mediano (dias)", "Tempo P85 (dias)", "% no prazo"]]);
+    c.etapas.forEach(function (e) { e.porAnalista.forEach(function (x) { ea.push([e.nome, e.solicitante ? "Sim" : "Não", x.nome, x.concl, x.ab, dur2(x.med), dur2(x.p85), pct2(x.pctPrazo)]); }); });
     if (c.tecnicas.n) an.push(["Contas técnicas (" + Object.keys(c.tecnicas.contas).join(", ") + ")", c.tecnicas.n, "", "", ""]);
     var ind = cab.concat([["Indicador", "Valor", "Período anterior", "Base"],
       ["Entradas", a.entradas, c.ant ? c.ant.entradas : "", "fluxo do período"],
@@ -1021,7 +1085,7 @@
       .concat([[], ["Resultado do fluxo (concluídas no período)", ""]]).concat(c.resultados.map(function (r) { return [r.valor, r.q, pct2(r.pct)]; }));
     var defs = [["Indicador", "O que é", "Como é calculado"]].concat(Object.keys(DEF).map(function (k) { return DEF[k]; }));
     var ins = [["Tipo", "Insight"]].concat(c.insights.map(function (i) { return [i[0], i[1]]; }));
-    return { Indicadores: ind, Insights: ins, Solicitacoes: sol, Etapas: et, Analistas: an, Assuntos: dist, Definicoes: defs };
+    return { Indicadores: ind, Insights: ins, Solicitacoes: sol, Etapas: et, "Etapa x Analista": ea, Analistas: an, Assuntos: dist, Definicoes: defs };
   }
   function hojeISO() { return new Date().toISOString().slice(0, 10); }
   // Gera .xlsx (ou CSV da aba principal, se o gerador não carregar). comFiltro: abas que ganham autofiltro.
@@ -1114,23 +1178,37 @@
   function linhasAnaliticas(brutos, nomes, incluirSens) {
     var agora = new Date(), ids = {};
     linhasTabela().forEach(function (r) { ids[String(r.id)] = r; }); // período, filtros e em andamento
-    var usar = nomes.filter(function (n) { return incluirSens || !CFG.camposSensiveis.test(n); });
+    var ehTabela = function (n) { return !!S.grade[n] || /^hist[A-Z_]/.test(n); };
+    var usar = nomes.filter(function (n) { return (incluirSens || !CFG.camposSensiveis.test(n)) && (CFG.analiticoIncluiTabelas || !ehTabela(n)); });
+    // Etapas na ordem típica do fluxo, para as colunas "Quem atendeu" e "Tempo" por etapa.
+    var ordemEt = calcular().etapas.map(function (e) { return e.nome; });
+    Object.keys(S.papel || {}).forEach(function (n) { if (ordemEt.indexOf(n) < 0) ordemEt.push(n); });
     var excluidos = nomes.filter(function (n) { return usar.indexOf(n) < 0; });
-    var cab = ["ID", "Link", "Abertura", "Conclusão", "Status", "Resultado do fluxo", "Etapa atual", "Responsável atual", "Lead time ou idade (dias)", "Tempo na etapa atual (dias)", "Tarefa vencida", "Retornos"].concat(usar.map(rotuloAuto));
-    var linhas = [], tarefas = [["ID da solicitação", "Etapa", "Início", "Fim", "Prazo", "Situação", "No prazo", "Duração ou idade (dias)", "Executor ou responsável", "Retorno"]];
+    var fixos = ["ID", "Link", "Abertura", "Conclusão", "Status", "Resultado do fluxo", "Solicitante", "Etapa atual", "Com quem está", "Lead time ou idade (dias)", "Tempo na etapa atual (dias)", "Tarefa vencida", "Retornos"];
+    var colEt = [];
+    ordemEt.forEach(function (n) { colEt.push("Quem atendeu - " + n, "Tempo - " + n + " (dias)"); });
+    var cab = fixos.concat(colEt).concat(usar.map(rotuloAuto));
+    var linhas = [], tarefas = [["ID da solicitação", "Solicitante", "Etapa", "Quem atendeu", "Papel", "Início", "Fim", "Prazo", "Situação", "No prazo", "Duração ou idade (dias)", "Retorno"]];
     brutos.forEach(function (b) {
       var r = ids[String(pega(b, CAMPOS.id))];
       if (!r) return;
       var vals = {}, cf = pega(b, CAMPOS.campos);
       if (Array.isArray(cf)) cf.forEach(function (c) { var k = c.name || c.fieldName || c.id; if (k) (vals[k] = vals[k] || []).push(c.value != null ? c.value : c.values); });
       else if (cf) Object.keys(cf).forEach(function (k) { vals[k] = [cf[k]]; });
-      linhas.push([r.id, r.link || "", r.inicio || "", r.fim || "", r.situacao, r.s.resultado || "", r.etapa, r.resp, num2(r.tempo), r.s.ativo ? num2(r.tempoEtapa) : "", r.vencida ? "Sim" : "Não", r.retornos].concat(usar.map(function (n) { return tipar(n, valorBruto(vals[n])); })));
+      var porEt = ordemEt.map(function (n) {
+        var ts = r.s.tarefas.filter(function (t) { return t.etapa === n && !t.sistema; });
+        if (!ts.length) return ["", ""];
+        var quem = [];
+        ts.forEach(function (t) { var q = t.porSolicitante ? "Solicitante" : quemTarefa(t); if (q && quem.indexOf(q) < 0) quem.push(q); });
+        return [quem.join(" | "), num2(soma(ts.map(function (t) { return t.inicio ? dias(t.inicio, t.fim || agora) : 0; })))];
+      }).reduce(function (a, x) { return a.concat(x); }, []);
+      linhas.push([r.id, r.link || "", r.inicio || "", r.fim || "", r.situacao, r.s.resultado || "", r.solicitante, r.etapa, r.resp, num2(r.tempo), r.s.ativo ? num2(r.tempoEtapa) : "", r.vencida ? "Sim" : "Não", r.retornos].concat(porEt).concat(usar.map(function (n) { return tipar(n, valorBruto(vals[n])); })));
       r.s.tarefas.forEach(function (t) {
-        tarefas.push([r.id, t.etapa, t.inicio || "", t.fim || "", t.prazo || "", t.aberta ? "Aberta" : "Concluída", t.prazo ? (t.atrasada ? "Não" : "Sim") : "", num2(t.inicio ? dias(t.inicio, t.fim || agora) : null), t.executor || "", t.retorno ? "Sim" : ""]);
+        tarefas.push([r.id, r.solicitante, t.etapa, quemTarefa(t), papelTarefa(t), t.inicio || "", t.fim || "", t.prazo || "", t.aberta ? "Aberta" : "Concluída", t.prazo ? (t.atrasada ? "Não" : "Sim") : "", num2(t.inicio ? dias(t.inicio, t.fim || agora) : null), t.retorno ? "Sim" : ""]);
       });
     });
     var dic = [["Nome técnico", "Coluna no Excel", "Situação"]].concat(nomes.map(function (n) {
-      return [n, rotuloAuto(n), usar.indexOf(n) < 0 ? "Excluído (CFG.analiticoIncluiPessoais = false)" : S.grade[n] ? "Incluído (campo de tabela: valores separados por |)" : "Incluído"];
+      return [n, rotuloAuto(n), usar.indexOf(n) > -1 ? (ehTabela(n) ? "Incluído (campo de tabela: valores separados por |)" : "Incluído") : ehTabela(n) ? "Excluído: campo de tabela/histórico (CFG.analiticoIncluiTabelas)" : "Excluído: dado pessoal (CFG.analiticoIncluiPessoais)"];
     }));
     return { cab: cab, linhas: linhas, tarefas: tarefas, dic: dic, excluidos: excluidos };
   }
@@ -1149,13 +1227,14 @@
         ["Solicitações: abertas no período (" + rotuloPeriodo() + ") e todas em andamento" + (temFiltros() ? " · filtros: " + textoFiltros() : "")],
         ["Exportado por " + usuarioLogado() + " em " + fmtDataHora(new Date()) + " - USO INTERNO"],
         ["Solicitações: " + A.linhas.length + " · tarefas: " + (A.tarefas.length - 1)],
-        [A.excluidos.length ? "Campos excluídos por conterem dados pessoais ou texto sensível (" + A.excluidos.length + "): " + A.excluidos.join(", ") : "Nenhum campo excluído."],
+        ["Colunas \"Quem atendeu - etapa\": analistas de cada etapa (\"Solicitante\" quando foi quem abriu; vários nomes separados por |). Aba Tarefas: uma linha por tarefa, com o papel de quem atendeu."],
+        [A.excluidos.length ? "Campos excluídos (" + A.excluidos.length + "), detalhes na aba Campos: " + A.excluidos.join(", ") : "Nenhum campo excluído."],
         [CFG.analiticoIncluiPessoais ? "Pode conter dados pessoais. Uso interno: não envie para fora da área nem guarde em pasta compartilhada sem controle de acesso." : ""],
         [brutos.truncado ? "ATENÇÃO: a API atingiu o limite de páginas; podem faltar solicitações." : ""],
         ["Datas no fuso do navegador. Tempos em dias corridos. Campos de tabela trazem os valores separados por |."]
       ].filter(function (l) { return l[0]; });
       await baixarXlsx({ Solicitacoes: [A.cab].concat(A.linhas), Tarefas: A.tarefas, Campos: A.dic, Sobre: sobre }, "Dados analiticos " + proc.nome + " " + hojeISO(), "Solicitacoes", ["Solicitacoes", "Tarefas"]);
-      avisar("Excel analítico gerado: " + fmtInt(A.linhas.length) + " solicitações, " + (A.cab.length - 12) + " campos do formulário.");
+      avisar("Excel analítico gerado: " + fmtInt(A.linhas.length) + " solicitações, " + (A.cab.length - 13) + " colunas de etapas e campos.");
     } catch (e) {
       avisar("Não consegui gerar o Excel analítico: " + (e.message || e));
     }
@@ -1227,6 +1306,16 @@
         }).join("") + "</tbody></table>");
     });
 
+    // Quem atende cada etapa
+    var etAn = c.etapas.filter(function (x) { return x.porAnalista.length; });
+    partes(etAn, 7).forEach(function (g, i, todos) {
+      if (!g.length) return;
+      slide("Quem atende cada etapa" + (todos.length > 1 ? " (" + (i + 1) + "/" + todos.length + ")" : ""), "Analistas com tarefas concluídas no período ou paradas agora · sem solicitante, contas técnicas e fila de grupo",
+        '<table class="grande"><thead><tr><th style="width:30%">Etapa</th><th>Analistas (concluídas · mediana)</th></tr></thead><tbody>' + g.map(function (x) {
+          return "<tr><td>" + esc(x.nome) + (x.solicitante ? ' <span style="font-size:11px;color:#5f5a78">(solicitante)</span>' : "") + "</td><td>" + x.porAnalista.slice(0, 3).map(function (a) { return esc(a.nome) + ' <span style="color:#5f5a78">(' + a.concl + " · " + fmtDur(a.med) + ")</span>"; }).join(" · ") + (x.porAnalista.length > 3 ? ' <span style="color:#5f5a78">+ ' + (x.porAnalista.length - 3) + "</span>" : "") + "</td></tr>";
+        }).join("") + "</tbody></table>");
+    });
+
     // Avaliação
     if (c.avaliacao) {
       var maxNv = Math.max(1, Math.max.apply(null, c.avaliacao.niveis.map(function (x) { return x.q; })));
@@ -1269,7 +1358,7 @@
     // Definições
     var defs = Object.keys(DEF).map(function (x) { return "<dt>" + esc(DEF[x][0]) + "</dt><dd>" + esc(DEF[x][1]) + " " + esc(DEF[x][2]) + "</dd>"; });
     defs.push("<dt>Amostra pequena (*)</dt><dd>Menos de " + CFG.minAmostra + " casos na base do número: indicativo, não conclusão.</dd>");
-    defs.push("<dt>Janela consultada</dt><dd>Solicitações abertas desde " + fmtData(S.janelaDe) + ". Ativas abertas antes disso não aparecem no estoque.</dd>");
+    defs.push("<dt>Janela consultada</dt><dd>Solicitações abertas desde " + fmtData(S.janelaDe) + ". Ativas abertas antes disso não aparecem em \"Em aberto agora\".</dd>");
     partes(defs, 8).forEach(function (g, i, todos) { slide("Como ler os indicadores" + (todos.length > 1 ? " (" + (i + 1) + "/" + todos.length + ")" : ""), "Definições e regras de cálculo", '<dl>' + g.join("") + "</dl>"); });
 
     var total = slides.length + 1, gerado = fmtDataHora(new Date()), quem = usuarioLogado();
@@ -1502,7 +1591,7 @@
     var max = Math.max.apply(null, v), min = Math.min.apply(null, v), amp = Math.max(1, max - min);
     var pts = v.map(function (x, i) { return [(i / (v.length - 1) * (W - 6) + 3).toFixed(1), (H - 4 - (x - min) / amp * (H - 8)).toFixed(1)]; });
     var ult = pts[pts.length - 1];
-    return '<svg viewBox="0 0 ' + W + " " + H + '" width="' + W + '" height="' + H + '" style="display:block;margin-top:6px" role="img" aria-label="Tendência do estoque: de ' + v[0] + " para " + v[v.length - 1] + '"><polyline class="spk" stroke-width="1.6" stroke-linejoin="round" points="' + pts.map(function (p) { return p.join(","); }).join(" ") + '"/><circle class="spk-p" cx="' + ult[0] + '" cy="' + ult[1] + '" r="2.6"/></svg>';
+    return '<svg viewBox="0 0 ' + W + " " + H + '" width="' + W + '" height="' + H + '" style="display:block;margin-top:6px" role="img" aria-label="Tendência das solicitações em aberto: de ' + v[0] + " para " + v[v.length - 1] + '"><polyline class="spk" stroke-width="1.6" stroke-linejoin="round" points="' + pts.map(function (p) { return p.join(","); }).join(" ") + '"/><circle class="spk-p" cx="' + ult[0] + '" cy="' + ult[1] + '" r="2.6"/></svg>';
   }
 
   function cena(etapas) {
@@ -1628,7 +1717,7 @@
 
     // Linha 3: fluxo das etapas + tabela de etapas (clicar numa linha seleciona a etapa)
     var visao = '<div role="group" aria-label="Visualização" style="display:flex;gap:6px"><button class="va-btn mini' + (S.modo === "2d" ? " on" : "") + '" data-modo="2d">Fluxo</button><button class="va-btn mini' + (S.modo === "3d" ? " on" : "") + '" data-modo="3d">3D</button></div>';
-    var cabFluxo = '<div style="display:flex;justify-content:space-between;align-items:flex-start;gap:10px;margin-bottom:10px"><div><h2>Etapas do fluxo</h2><div class="va-sub">Ordem típica das etapas · clique numa etapa para destacá-la na tabela · <sup class="va-ind">*</sup> amostra pequena</div></div>' + visao + "</div>";
+    var cabFluxo = '<div style="display:flex;justify-content:space-between;align-items:flex-start;gap:10px;margin-bottom:10px"><div><h2>Etapas do fluxo</h2><div class="va-sub">Ordem típica das etapas · clique numa etapa para ver quem a atendeu · <sup class="va-ind">*</sup> amostra pequena</div></div>' + visao + "</div>";
     var vis = S.modo === "3d"
       ? '<div class="va-palco" data-palco="1">' + cena(c.etapas) + '<div style="position:absolute;bottom:12px;left:18px;z-index:3;font-size:11px;color:#8d8a9f">Passe o mouse para girar a cena' + (c.etapas.length > 8 ? " · mostrando 8 de " + c.etapas.length + " etapas (todas no modo Fluxo)" : "") + "</div></div>"
       : fluxo2d(c.etapas);
@@ -1637,7 +1726,12 @@
       var cor = x.part >= 0.35 ? "var(--cr)" : x.part >= 0.2 ? "var(--at)" : "var(--ctx)";
       return '<tr class="' + (S.etapaSel === x.nome ? "sel" : "") + '"><td><button class="va-lk" data-etapa="' + esc(x.nome) + '">' + esc(x.nome) + "</button>" + (x.solicitante ? ' <span class="va-sol" title="' + esc(DEF.etapaSol[1]) + '">solicitante</span>' : "") + '</td><td class="num">' + fmtInt(x.abertas) + '</td><td class="num"' + (x.vencidas ? ' style="color:var(--cr-tx);font-weight:600"' : "") + ">" + fmtInt(x.vencidas) + '</td><td class="num">' + fmtDur(x.idadeMed) + '</td><td class="num">' + ind(fmtDur(x.med), x.concluidas) + '</td><td class="num">' + fmtDur(x.p85) + '</td><td class="num">' + ind(fmtPct(x.pctPrazo), x.nPrazo) + '</td><td class="num">' + ind(fmtPct(x.pctRetorno), x.passagens) + "</td><td>" + esc(x.respTop || "—") + '</td><td><div style="display:flex;align-items:center;gap:6px"><div class="va-barra" style="flex:1"><i style="width:' + Math.max(3, x.part * 100) + "%;background:" + cor + '"></i></div><span style="width:34px;text-align:right">' + fmtPct(x.part) + '</span></div></td><td class="num">' + (x.abertas ? '<button class="va-btn mini" data-acao="ver-etapa" data-nome="' + esc(x.nome) + '" title="Ver as solicitações paradas nesta etapa">Ver</button>' : "") + "</td></tr>";
     }).join("") + '</tbody></table></div><div class="va-sub" style="margin-top:6px">Ordenada pela participação no tempo total (concluídas no período + tarefas paradas). Paradas e vencidas contam solicitações. Mediana, P85 e no prazo: tarefas concluídas no período. Etapas do solicitante: tempo de espera por quem abriu a solicitação.</div>' : "";
-    var secEtapas = '<section class="va-card" style="margin-top:16px">' + cabFluxo + vis + tabEtapas + "</section>";
+    var etSel = c.etapas.find(function (x) { return x.nome === S.etapaSel; });
+    var quemEtapa = !etSel ? "" : '<div style="margin-top:16px;padding-top:14px;border-top:1px solid var(--borda)"><h2>Quem atendeu: ' + esc(etSel.nome) + '</h2><div class="va-sub" style="margin-bottom:8px">' + (etSel.solicitante ? "Etapa do solicitante: quem executa é quem abriu a solicitação. Os nomes abaixo são analistas que também atuaram nela." : "Tarefas concluídas no período e paradas agora, por analista. Solicitante, contas técnicas e fila de grupo ficam de fora.") + (etSel.fila ? " " + plural(etSel.fila, "tarefa aberta está", "tarefas abertas estão") + " na fila do grupo, sem responsável." : "") + "</div>" +
+      (etSel.porAnalista.length ? '<table><thead><tr><th>Analista</th><th class="num">Concluídas</th><th class="num">Paradas agora</th><th class="num">Mediana</th><th class="num">P85</th><th class="num">No prazo</th></tr></thead><tbody>' + etSel.porAnalista.map(function (x) {
+        return "<tr><td>" + esc(x.nome) + '</td><td class="num">' + fmtInt(x.concl) + '</td><td class="num">' + fmtInt(x.ab) + '</td><td class="num">' + ind(fmtDur(x.med), x.concl) + '</td><td class="num">' + fmtDur(x.p85) + '</td><td class="num">' + ind(fmtPct(x.pctPrazo), x.nPrazo) + "</td></tr>";
+      }).join("") + "</tbody></table>" : '<div class="va-sub">Nenhum analista atuou nesta etapa no período.</div>') + "</div>";
+    var secEtapas = '<section class="va-card" style="margin-top:16px">' + cabFluxo + vis + tabEtapas + quemEtapa + "</section>";
 
     // Linha 4: resultado das concluídas + carga por analista
     var maxR = c.resultados.length ? c.resultados[0].q : 1;
@@ -1653,16 +1747,17 @@
     var resultados = c.resultados.length < 2 ? "" : '<section class="va-card"><h2>Resultado das concluídas</h2><div class="va-sub" style="margin-bottom:8px">' + fmtInt(a.concluidas) + " concluídas no período</div>" + (c.resultados.length ? c.resultados.slice(0, 8).map(function (r, i) {
       return '<div style="display:grid;grid-template-columns:minmax(0,1.4fr) 1fr 40px 44px;gap:8px;align-items:center;margin:7px 0;font-size:12.5px"><span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="' + esc(r.valor) + '">' + esc(r.valor) + '</span><div class="va-barra"><i style="width:' + (r.q / maxR * 100) + "%;background:" + (i ? "var(--ctx)" : "var(--acc)") + '"></i></div><b class="num">' + fmtInt(r.q) + '</b><span class="num" style="color:var(--tx2)">' + fmtPct(r.pct) + "</span></div>";
     }).join("") : '<div class="va-sub">Nenhuma conclusão no período.</div>') + "</section>";
-    var analistas = '<section class="va-card"><h2>Carga por analista</h2><div class="va-sub" style="margin-bottom:8px">Tarefas da equipe concluídas no período e paradas agora (sem etapas do solicitante e sem fila de grupo). Volume não mede desempenho: compare com o tipo de demanda. Na versão final, visível só para o grupo "' + esc(CFG.grupoRestrito + proc.nome) + '".</div>' + (c.analistas.length ? '<table><thead><tr><th>Analista</th><th class="num">Concl.</th><th class="num">Paradas</th><th class="num">Mediana</th><th class="num">No prazo</th></tr></thead><tbody>' + c.analistas.slice(0, 12).map(function (x) {
-      return "<tr><td>" + esc(x.nome) + '</td><td class="num">' + fmtInt(x.concluidas) + '</td><td class="num">' + fmtInt(x.abertas) + '</td><td class="num">' + ind(fmtDur(x.med), x.concluidas) + '</td><td class="num">' + ind(fmtPct(x.pctPrazo), x.nPrazo) + "</td></tr>";
+    var analistas = '<section class="va-card"><h2>Carga por analista</h2><div class="va-sub" style="margin-bottom:8px">Tarefas da equipe concluídas no período e paradas agora (sem etapas do solicitante e sem fila de grupo). Volume não mede desempenho: compare com o tipo de demanda. Na versão final, visível só para o grupo "' + esc(CFG.grupoRestrito + proc.nome) + '".</div>' + (c.analistas.length ? '<table><thead><tr><th>Analista</th><th>Etapas que atendeu</th><th class="num">Concl.</th><th class="num">Paradas</th><th class="num">Mediana</th><th class="num">No prazo</th></tr></thead><tbody>' + c.analistas.slice(0, 15).map(function (x) {
+      return "<tr><td>" + esc(x.nome) + '</td><td style="color:var(--tx2)">' + esc(x.etapas.slice(0, 3).map(function (e) { return e[0] + " (" + e[1] + ")"; }).join(" · ") + (x.etapas.length > 3 ? " · +" + (x.etapas.length - 3) : "")) + '</td><td class="num">' + fmtInt(x.concluidas) + '</td><td class="num">' + fmtInt(x.abertas) + '</td><td class="num">' + ind(fmtDur(x.med), x.concluidas) + '</td><td class="num">' + ind(fmtPct(x.pctPrazo), x.nPrazo) + "</td></tr>";
     }).join("") + "</tbody></table>" : '<div class="va-sub">Nenhuma tarefa de analista no período.</div>') +
       (c.filaN ? '<div class="va-sub" style="margin-top:8px">' + plural(c.filaN, "tarefa aberta está", "tarefas abertas estão") + " na fila de grupo, sem responsável definido.</div>" : "") +
       (c.tecnicas.n ? '<div class="va-sub" style="margin-top:8px">Fora do ranking: ' + c.tecnicas.n + " tarefas de contas técnicas (" + esc(Object.keys(c.tecnicas.contas).join(", ")) + ").</div>" : "") + "</section>";
-    var blocos = [avHtml, resultados, analistas].filter(Boolean);
+    var blocos = [avHtml, resultados].filter(Boolean);
 
     raiz.innerHTML = '<div class="va-wrap">' + cab + status + barraFiltros + alertas + insightsHtml + secKpis +
       '<div class="va-l2">' + secGraf + secEstoque + "</div>" + secEtapas +
-      (blocos.length === 3 ? '<div class="va-l11">' + blocos[0] + blocos[1] + "</div>" + '<div style="margin-top:16px">' + blocos[2] + "</div>" : '<div class="va-l11">' + blocos.join("") + "</div>") +
+      (blocos.length === 2 ? '<div class="va-l11">' + blocos.join("") + "</div>" : blocos.length ? '<div style="margin-top:16px">' + blocos[0] + "</div>" : "") +
+      '<div style="margin-top:16px">' + analistas + "</div>" +
       assuntosHtml(c) + tabelaHtml() + definicoesHtml() + adminHtml() + "</div>" + toastHtml();
   }
 
@@ -1696,7 +1791,10 @@
   function tabelaHtml() {
     var rows = linhasTabela(), q = S.busca.toLowerCase();
     if (S.tabEtapa) rows = rows.filter(function (r) { return r.s.ativo && r.etapa === S.tabEtapa; });
-    if (q) rows = rows.filter(function (r) { return [r.id, r.etapa, r.resp, r.situacao].join(" ").toLowerCase().indexOf(q) > -1; });
+    if (q) rows = rows.filter(function (r) {
+      var quem = r.s.tarefas.map(function (t) { return t.executor || ""; }).join(" ");
+      return [r.id, r.etapa, r.resp, r.situacao, r.solicitante, quem].join(" ").toLowerCase().indexOf(q) > -1;
+    });
     var ord = {
       idade: function (x, y) { return (y.tempo || 0) - (x.tempo || 0); },
       etapa: function (x, y) { return (y.tempoEtapa || 0) - (x.tempoEtapa || 0); },
@@ -1708,22 +1806,35 @@
     var pag = rows.slice(S.pag * porPag, (S.pag + 1) * porPag);
     var opc = [["idade", "Mais tempo (lead time ou idade)"], ["etapa", "Mais tempo na etapa atual"], ["abertura", "Abertura mais recente"]].map(function (o) { return '<option value="' + o[0] + '"' + (S.ordem === o[0] ? " selected" : "") + ">" + o[1] + "</option>"; }).join("");
     var ctrl = '<div class="va-noprint" style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:8px 0">' +
-      '<form data-acao="busca" style="display:flex;gap:6px"><input class="va-in" name="q" value="' + esc(S.busca) + '" placeholder="Nº, etapa ou responsável" aria-label="Buscar solicitação"><button class="va-btn mini" type="submit">Buscar</button></form>' +
+      '<form data-acao="busca" style="display:flex;gap:6px"><input class="va-in" name="q" value="' + esc(S.busca) + '" placeholder="Nº, etapa, solicitante ou analista" aria-label="Buscar solicitação"><button class="va-btn mini" type="submit">Buscar</button></form>' +
       '<select data-acao="ordem" aria-label="Ordenar" style="height:34px;min-width:0">' + opc + "</select>" +
       (S.tabEtapa ? '<button class="va-btn mini on" data-acao="limpar-etapa-tab">Etapa: ' + esc(S.tabEtapa) + " ✕</button>" : "") +
       (S.busca ? '<button class="va-btn mini" data-acao="limpar-busca">Limpar busca</button>' : "") + "</div>";
-    var tab = rows.length ? '<div style="overflow-x:auto"><table><thead><tr><th>Nº</th><th>Abertura</th><th>Conclusão</th><th>Situação</th><th>Etapa atual</th><th>Responsável</th><th class="num">Lead time / idade</th><th class="num">Na etapa atual</th><th>Prazo</th><th class="num">Retornos</th></tr></thead><tbody>' + pag.map(function (r) {
-      return "<tr><td>" + linkSol(r.s) + "</td><td>" + fmtData(r.inicio) + "</td><td>" + fmtData(r.fim) + "</td><td>" + r.situacao + "</td><td>" + esc(r.etapa) + "</td><td>" + esc(r.resp) + '</td><td class="num">' + fmtDur(r.tempo) + '</td><td class="num">' + (r.s.ativo ? fmtDur(r.tempoEtapa) : "–") + "</td><td>" + (r.vencida ? '<span style="color:var(--cr-tx)">Vencida</span>' : r.s.ativo ? "Em dia" : "–") + '</td><td class="num">' + (r.retornos || "") + "</td></tr>";
+    var tab = rows.length ? '<div style="overflow-x:auto"><table><thead><tr><th>Nº</th><th>Abertura</th><th>Conclusão</th><th>Situação</th><th>Solicitante</th><th>Etapa atual</th><th>Com quem está</th><th class="num">Lead time / idade</th><th class="num">Na etapa atual</th><th>Prazo</th><th class="num">Retornos</th><th></th></tr></thead><tbody>' + pag.map(function (r) {
+      var aberto = !!S.detalhe[r.id];
+      var linha = "<tr><td>" + linkSol(r.s) + "</td><td>" + fmtData(r.inicio) + "</td><td>" + fmtData(r.fim) + "</td><td>" + r.situacao + "</td><td>" + esc(r.solicitante) + "</td><td>" + esc(r.etapa) + "</td><td" + (r.resp === "Aguardando o solicitante" ? ' style="color:var(--tx2)"' : "") + ">" + esc(r.resp) + '</td><td class="num">' + fmtDur(r.tempo) + '</td><td class="num">' + (r.s.ativo ? fmtDur(r.tempoEtapa) : "–") + "</td><td>" + (r.vencida ? '<span style="color:var(--cr-tx)">Vencida</span>' : r.s.ativo ? "Em dia" : "–") + '</td><td class="num">' + (r.retornos || "") + '</td><td class="num"><button class="va-btn mini" data-detalhe="' + esc(r.id) + '" aria-expanded="' + aberto + '">' + (aberto ? "Fechar" : "Etapas") + "</button></td></tr>";
+      return linha + (aberto ? '<tr><td colspan="12" style="background:var(--bg);padding:10px 12px">' + detalheHtml(r.s) + "</td></tr>" : "");
     }).join("") + "</tbody></table></div>" : '<div class="va-sub" style="padding:8px">Nenhuma solicitação encontrada.</div>';
     var nav = rows.length > porPag ? '<div class="va-noprint" style="display:flex;gap:8px;align-items:center;margin-top:8px;font-size:12px"><button class="va-btn mini" data-acao="pag-ant"' + (S.pag ? "" : " disabled") + '>‹ Anterior</button><span>Página ' + (S.pag + 1) + " de " + paginas + " · " + fmtInt(rows.length) + ' solicitações</span><button class="va-btn mini" data-acao="pag-prox"' + (S.pag < paginas - 1 ? "" : " disabled") + ">Próxima ›</button></div>" : '<div class="va-sub" style="margin-top:6px">' + fmtInt(rows.length) + " solicitações</div>";
-    return '<section class="va-card" id="va-tabela" style="margin-top:16px"><h2>Solicitações</h2><div class="va-sub">Entradas no período e todas em andamento. O número abre a solicitação no Zeev. Lista completa no Excel.</div>' + ctrl + tab + nav + "</section>";
+    return '<section class="va-card" id="va-tabela" style="margin-top:16px"><h2>Solicitações</h2><div class="va-sub">Entradas no período e todas em andamento. O número abre a solicitação no Zeev; "Etapas" mostra quem atendeu cada etapa. A busca também encontra pelo nome do solicitante ou de quem atendeu. Lista completa no Excel.</div>' + ctrl + tab + nav + "</section>";
+  }
+
+  // Linha do tempo da solicitação: cada etapa, quem atendeu e em que papel.
+  function detalheHtml(s) {
+    var agora = new Date();
+    var ts = s.tarefas.filter(function (t) { return !t.sistema; });
+    if (!ts.length) return '<span class="va-sub">Sem tarefas registradas.</span>';
+    return '<div class="va-rot" style="margin-bottom:6px">Solicitação #' + esc(s.id) + " · aberta por " + esc(s.solicitante || "—") + "</div><table><thead><tr><th>Etapa</th><th>Quem atendeu</th><th>Papel</th><th>Início</th><th>Fim</th><th class=\"num\">Duração</th><th>Prazo</th><th></th></tr></thead><tbody>" + ts.map(function (t) {
+      var papel = papelTarefa(t);
+      return "<tr><td>" + esc(t.etapa) + "</td><td>" + esc(quemTarefa(t)) + '</td><td style="color:var(--tx2)">' + esc(papel) + "</td><td>" + (t.inicio ? fmtDataHora(t.inicio) : "") + "</td><td>" + (t.fim ? fmtDataHora(t.fim) : '<span style="color:var(--tx2)">em aberto</span>') + '</td><td class="num">' + fmtDur(t.inicio ? dias(t.inicio, t.fim || agora) : null) + "</td><td>" + (t.prazo ? (t.atrasada ? '<span style="color:var(--cr-tx)">Fora do prazo</span>' : "No prazo") : "–") + "</td><td>" + (t.retorno ? '<span class="va-sol">retorno</span>' : "") + "</td></tr>";
+    }).join("") + "</tbody></table>";
   }
 
   function definicoesHtml() {
     return '<details class="va-card va-noprint" style="margin-top:16px"><summary style="cursor:pointer;font-weight:600">Como ler os indicadores</summary><dl style="margin-top:10px">' +
       Object.keys(DEF).map(function (k) { return "<dt>" + esc(DEF[k][0]) + "</dt><dd>" + esc(DEF[k][1]) + " " + esc(DEF[k][2]) + "</dd>"; }).join("") +
       "<dt>Amostra pequena (*)</dt><dd>Menos de " + CFG.minAmostra + " casos na base do número. Use como indicativo, não como conclusão.</dd>" +
-      "<dt>Janela consultada</dt><dd>O painel busca solicitações abertas desde " + fmtData(S.janelaDe) + ". Solicitações abertas antes disso e ainda ativas não aparecem no estoque.</dd>" +
+      "<dt>Janela consultada</dt><dd>O painel busca solicitações abertas desde " + fmtData(S.janelaDe) + ". Solicitações abertas antes disso e ainda ativas não aparecem em \"Em aberto agora\".</dd>" +
       "</dl></details>";
   }
 
@@ -1788,6 +1899,7 @@
         S.etapaSel = null; S.pag = 0; desenhar(); return;
       }
       if (b.dataset.etapa) { S.etapaSel = b.dataset.etapa; desenhar(); return; }
+      if (b.dataset.detalhe !== undefined) { var k = b.dataset.detalhe; if (S.detalhe[k]) delete S.detalhe[k]; else S.detalhe[k] = 1; desenhar(); return; }
       var a = b.dataset.acao;
       if (a === "fechar") fechar();
       else if (a === "excel") exportarExcel();
