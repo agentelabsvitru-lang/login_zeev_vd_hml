@@ -1,15 +1,31 @@
-// Painel de analytics de processos no Zeev (v0.5 - teste em homologação)
+// Painel de analytics de processos no Zeev (v0.6 - teste em homologação)
 // Automação de Processos Vitru
 // Abre em qualquer tela do Zeev pelo endereço com #analytics, por exemplo:
 //   https://hmlvitru.zeev.it/my/services#analytics
 // Para abrir direto num processo, ponha o código dele depois do sinal de igual:
 //   https://hmlvitru.zeev.it/my/services#analytics=106
+// Modo administrador (configurar campos, SLA e ver o diagnóstico da API): acrescente &admin
+//   https://hmlvitru.zeev.it/my/services#analytics=106&admin
+//   (o modo admin só organiza a tela; não é controle de acesso)
 // Carregar no Código customizado:
-//   <script src="https://agentelabsvitru-lang.github.io/login_zeev_vd_hml/painel-analytics.js?v=5" defer></script>
+//   <script src="https://agentelabsvitru-lang.github.io/login_zeev_vd_hml/painel-analytics.js?v=6" defer></script>
 //
 // SEGURANÇA: este arquivo é público (GitHub Pages). Nunca coloque token aqui.
 // Nesta versão de teste, a API é chamada com a sessão de quem está logado,
 // então cada pessoa vê só o que o Zeev já permite que ela veja.
+//
+// O QUE MUDOU NA v0.6
+// - Duas bases separadas e nomeadas: "Fluxo do período" (respeita o período) e "Estoque agora" (ignora o período).
+//   Na v0.5, etapas, analistas e indicadores usavam a janela inteira carregada (90+ dias), e o resto usava o período.
+// - Tempos em mediana e P85; abaixo de 1 dia o tempo aparece em horas (na v0.5, "0,0 d" escondia horas).
+// - Um único indicador de prazo no topo: SLA do processo (se configurado) ou prazo das tarefas.
+// - Tempo da etapa considera também a idade das tarefas paradas nela (antes, só as concluídas).
+// - Retornos (retrabalho) por etapa, distribuição dos resultados do fluxo, comparação com o período anterior.
+// - Contas técnicas (integração) fora do ranking; etapas de sistema fora do fluxo.
+// - Descoberta de campos separa categoria, número, data e tabela (campos repetidos).
+// - Fluxo 2D sequencial como padrão; 3D vira opção.
+// - Tabela de solicitações com busca, ordenação, paginação e link para a solicitação.
+// - Insights por regras, com amostra mínima, e definições de cada indicador.
 (function () {
   "use strict";
   if (window.__vitruAnalytics) return;
@@ -17,7 +33,7 @@
 
   // ======================= CONFIGURAÇÃO =======================
   var CFG = {
-    versao: "0.5-teste",
+    versao: "0.6-teste",
     gatilho: "#analytics",
     // Processos que já aparecem no seletor. Outros podem ser abertos pelo campo "Código"
     // ou pelo endereço #analytics=CODIGO, e ficam guardados neste navegador.
@@ -25,8 +41,7 @@
       { flowId: 293, nome: "Solicitação de Benefícios" }
     ],
     // Campos do formulário analisados em cada processo (nome técnico, sem o "inp", e rótulo).
-    // Só campos de categoria (tipo, assunto, benefício...). Nunca nome, CPF, e-mail, telefone,
-    // dados bancários ou de saúde. Outros processos podem ganhar campos pelo painel (Configurar campos).
+    // Só campos de categoria ou número. Nunca nome, CPF, e-mail, telefone, dados bancários ou de saúde.
     camposPorProcesso: {
       293: [
         { campo: "processo", rotulo: "Tipo de solicitação" },
@@ -41,8 +56,23 @@
         { campo: "filial", rotulo: "Filial" }
       ]
     },
+    // SLA do processo inteiro (abertura até conclusão), em dias corridos, por flowId.
+    // Sem SLA aqui (nem no modo admin), o indicador de prazo usa o prazo de cada tarefa.
+    slaPorProcesso: {},
     // Etapas que não entram em "Carga por analista" (ex.: a abertura feita pelo solicitante).
     etapasForaDaCarga: ["Solicitação"],
+    // Etapas automáticas ou de sistema: não entram no fluxo, nos gargalos nem na carga.
+    etapasSistema: ["Zeev"],
+    // Contas técnicas (integração, robôs, usuário do painel): saem do ranking e aparecem agrupadas.
+    contasTecnicas: /integra[cç][aã]o|analytics|\bbot\b|rob[oô]|\bsistema\b/i,
+    // Nome do grupo que verá o painel na versão final (seguido do nome do processo).
+    grupoRestrito: "Analytics restrito - ",
+    // Abaixo deste número de casos, percentuais e tempos aparecem como indicativos.
+    minAmostra: 10,
+    // Quanto tempo antes do início do período uma solicitação pode ter sido aberta e ainda contar.
+    // Também define até onde o "Estoque agora" enxerga. Mais dias = mais chamadas à API.
+    historicoDias: 90,
+    porPaginaTabela: 20,
     // Nomes dos parâmetros do relatório. Se der erro 400, confira no Manual Zeev e ajuste aqui.
     parametros: {
       fluxo: "flowId",
@@ -52,17 +82,16 @@
       pagina: "pageNumber",
       porPagina: "recordsPerPage"
     },
-    // Processos sem campos configurados: o painel lê os nomes dos campos no formulário de uma
-    // solicitação e mantém só os de categoria (poucos valores que se repetem).
     descobertaAutomatica: true,
     maxValoresCategoria: 40,
     // Nomes de campo que nunca são pedidos à API na descoberta automática (dados pessoais e texto livre).
-    camposSensiveis: /nome|cpf|\brg\b|e?mail|celular|telefone|fone|whats|chapa|matricula|endereco|\bcep\b|nascimento|admissao|demissao|salario|remunera|banco|agencia|conta[^t]|conta$|pix|saude|doenca|\bcid\b|laudo|anexo|arquivo|assinatura|observ|parecer|justificativa|detalhamento|comentario|mensagem|token|senha|link|url|dependente|^dep[A-Z]|informativo|orientacao/i,
+    camposSensiveis: /nome|cpf|\brg\b|e?mail|celular|telefone|fone|whats|chapa|matricula|endereco|\bcep\b|nascimento|admissao|demissao|salario|remunera|banco|agencia|conta[^t]|conta$|pix|saude|doenca|\bcid\b|laudo|anexo|arquivo|assinatura|observ|parecer|justificativa|detalhamento|comentario|mensagem|token|senha|link|url|dependente|^dep[A-Z]|informativo|orientacao|digaNos|podemosMelhorar/i,
+    // Números que são códigos (não somam nem fazem média): tratados como categoria.
+    camposCodigo: /codigo|^cod[A-Z]|numero|^num[A-Z]|^id[A-Z]|Id$|ano$|^ano|matricula|cep/i,
     urlRelatorio: "/api/2/instances/report",
     porPagina: 30,
     maxPaginas: 30,
     pausaMs: 400,
-    // Mostra o quadro "Diagnóstico" com os nomes reais dos campos devolvidos pela API.
     diagnostico: true,
     asterisco: "https://agentelabsvitru-lang.github.io/login_zeev_vd_hml/vitru-asterisco.png",
     xlsxCdn: "https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"
@@ -76,7 +105,7 @@
     fim: ["endDateTime", "endDate"],
     ativo: ["active", "isActive"],
     resultado: ["flowResult", "result"],
-    solicitante: ["requester.name", "requesterName"],
+    link: ["reportLink"],
     tarefas: ["instanceTasks", "tasks"],
     campos: ["formFields", "fields"],
     tNome: ["task.name", "taskName", "name"],
@@ -89,6 +118,22 @@
     simulacao: ["simulation"]
   };
 
+  // Definições mostradas nas dicas, na seção "Como ler" e no Excel.
+  var DEF = {
+    entradas: ["Entradas", "Solicitações abertas dentro do período.", "Contagem por data de abertura (startDateTime)."],
+    concluidas: ["Concluídas", "Solicitações finalizadas no período, sem cancelamento.", "Contagem por data de conclusão (endDateTime)."],
+    canceladas: ["Canceladas", "Solicitações canceladas no período.", "Resultado do fluxo contém \"cancel\"; data de conclusão no período."],
+    lead: ["Lead time", "Tempo da abertura à conclusão das solicitações concluídas no período.", "Mediana e P85 de (endDateTime − startDateTime), em dias corridos. P85: 85% concluíram em até esse tempo."],
+    prazo: ["No prazo", "Com SLA do processo: % das concluídas no período com lead time ≤ SLA. Sem SLA: % das tarefas concluídas no período dentro do prazo da tarefa.", "Base indicada no próprio card."],
+    retrabalho: ["Com retorno", "% das solicitações concluídas no período que passaram mais de uma vez pela mesma etapa.", "Tarefas da mesma etapa iniciadas com mais de 1 minuto de diferença contam como retorno; tarefas paralelas não contam."],
+    andamento: ["Em andamento", "Solicitações ativas agora, independentemente do período.", "Só enxerga solicitações abertas a partir do início da janela consultada (ver aviso no topo)."],
+    vencidas: ["Com tarefa vencida", "Solicitações ativas com pelo menos uma tarefa aberta e prazo vencido.", "Prazo da tarefa (expectedEndDateTime) anterior a agora."],
+    idade: ["Idade do estoque", "Há quanto tempo as solicitações ativas foram abertas.", "Mediana de (agora − startDateTime) das ativas."],
+    etapaTempo: ["Tempo na etapa", "Permanência das tarefas da etapa concluídas no período.", "Mediana e P85 de (fim − início) da tarefa. É permanência, não tempo de execução: a API não informa quando o analista começou a trabalhar."],
+    etapaPart: ["% do tempo", "Participação da etapa no tempo total gasto nas etapas.", "Soma da permanência das tarefas concluídas no período + idade das tarefas abertas, dividida pelo total de todas as etapas."],
+    etapaRetorno: ["Retorno", "% das passagens pela etapa no período que foram retornos.", "Passagens = tarefas da etapa iniciadas no período."]
+  };
+
   // ======================= UTILITÁRIOS =======================
   function pega(obj, caminhos) {
     for (var i = 0; i < caminhos.length; i++) {
@@ -98,15 +143,31 @@
     }
     return null;
   }
+  var DIA = 86400000;
   function data(v) { if (!v) return null; var d = new Date(v); return isNaN(d) ? null : d; }
-  function dias(a, b) { return (b - a) / 86400000; }
-  function fmt1(n) { return n == null || isNaN(n) ? "–" : n.toFixed(1).replace(".", ","); }
+  function dias(a, b) { return (b - a) / DIA; }
+  function entre(d, a, b) { return !!d && d >= a && d <= b; }
+  function fmtDur(d) {
+    if (d == null || isNaN(d)) return "–";
+    if (d < 1) return (d * 24).toFixed(1).replace(".", ",") + " h";
+    return d.toFixed(1).replace(".", ",") + " d";
+  }
+  function fmtPct(v) { return v == null || isNaN(v) ? "–" : Math.round(v * 100) + "%"; }
+  function fmtNum(n) { return n == null || isNaN(n) ? "–" : (Math.round(n * 10) / 10).toLocaleString("pt-BR"); }
   function fmtInt(n) { return (n || 0).toLocaleString("pt-BR"); }
   function fmtData(d) { return d ? d.toLocaleDateString("pt-BR") : ""; }
   function fmtDataHora(d) { return d.toLocaleDateString("pt-BR") + " " + d.toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" }); }
   function iso(d) { return d.toISOString().slice(0, 19); }
   function esc(s) { return String(s == null ? "" : s).replace(/[&<>"']/g, function (c) { return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]; }); }
   function espera(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }
+  function soma(a) { return a.reduce(function (x, y) { return x + y; }, 0); }
+  function media(a) { return a.length ? soma(a) / a.length : null; }
+  function quantil(a, q) {
+    if (!a.length) return null;
+    var s = a.slice().sort(function (x, y) { return x - y; }), p = (s.length - 1) * q, b = Math.floor(p);
+    return s[b + 1] === undefined ? s[b] : s[b] + (s[b + 1] - s[b]) * (p - b);
+  }
+  function pequena(n) { return n < CFG.minAmostra; }
   function nomeEtapa(n) {
     n = String(n || "Sem nome");
     var p = n.indexOf(" - ");
@@ -127,7 +188,7 @@
   var S = {
     proc: 0,
     periodo: 30,
-    de: new Date(Date.now() - 30 * 86400000),
+    de: new Date(Date.now() - 30 * DIA),
     ate: new Date(),
     janelaDe: null,
     datasAbertas: false,
@@ -136,7 +197,15 @@
     filtros: {},
     linhas: [""],
     camposAuto: {},
+    camposNum: {},
     descobertos: {},
+    grade: {},
+    modo: "2d",
+    busca: "",
+    ordem: "idade",
+    pag: 0,
+    tabEtapa: null,
+    truncado: false,
     carregando: false,
     erro: "",
     aviso: "",
@@ -148,6 +217,17 @@
   };
   var raiz = null;
   var CHAVE = "vitru-analytics:processos";
+
+  function ehAdmin() {
+    if (location.hash.indexOf("admin") > -1) return true;
+    try { return localStorage.getItem(CHAVE + ":admin") === "1"; } catch (e) { return false; }
+  }
+  function slaDias() {
+    var p = lista()[S.proc];
+    if (!p) return null;
+    try { var v = parseFloat(localStorage.getItem(CHAVE + ":sla:" + p.flowId)); if (v > 0) return v; } catch (e) {}
+    return CFG.slaPorProcesso[p.flowId] || null;
+  }
 
   // Lista do seletor = processos fixos da configuração + os abertos pelo código neste navegador.
   function salvos() { try { return JSON.parse(localStorage.getItem(CHAVE) || "[]"); } catch (e) { return []; } }
@@ -169,14 +249,16 @@
     marcarEndereco(id);
     carregar();
   }
-  // Troca o nome provisório ("Processo 106") pelo nome real que veio da API.
   function atualizarNome(id, nome) {
     if (!nome) return;
     var sv = salvos(), mudou = false;
     sv.forEach(function (p) { if (p.flowId === id && p.nome !== nome) { p.nome = nome; mudou = true; } });
     if (mudou) guardar(sv);
   }
-  function marcarEndereco(id) { history.replaceState(null, "", location.pathname + location.search + CFG.gatilho + "=" + id); }
+  function marcarEndereco(id) {
+    var adm = location.hash.indexOf("admin") > -1 ? "&admin" : "";
+    history.replaceState(null, "", location.pathname + location.search + CFG.gatilho + "=" + id + adm);
+  }
 
   // ======================= API =======================
   async function chamar(url, opcoes) {
@@ -189,14 +271,14 @@
   }
 
   async function buscarRelatorio(proc, de, ate) {
-    var P = CFG.parametros, todos = [];
+    var P = CFG.parametros, todos = [], cheio = false;
+    var cf = (camposManuais(proc.flowId) || []).map(function (c) { return c.campo; });
+    if (!cf.length) cf = S.descobertos[proc.flowId] || [];
     for (var pg = 1; pg <= CFG.maxPaginas; pg++) {
       var corpo = {};
       corpo[P.fluxo] = proc.flowId;
       corpo[P.inicioDe] = iso(de);
       corpo[P.inicioAte] = iso(ate);
-      var cf = (camposManuais(proc.flowId) || []).map(function (c) { return c.campo; });
-      if (!cf.length) cf = S.descobertos[proc.flowId] || [];
       if (cf.length) corpo[P.campos] = cf;
       corpo[P.pagina] = pg;
       corpo[P.porPagina] = CFG.porPagina;
@@ -220,9 +302,11 @@
       var lote = await r.json();
       if (!Array.isArray(lote)) lote = lote.items || lote.data || lote.instances || [];
       todos = todos.concat(lote);
-      if (lote.length < CFG.porPagina) break;
+      cheio = lote.length >= CFG.porPagina;
+      if (!cheio) break;
       await espera(CFG.pausaMs);
     }
+    S.truncado = cheio;
     return todos;
   }
 
@@ -253,7 +337,8 @@
       var ini = data(pega(i, CAMPOS.inicio)), fim = data(pega(i, CAMPOS.fim));
       var ativo = pega(i, CAMPOS.ativo);
       if (ativo === null) ativo = !fim;
-      var res = String(pega(i, CAMPOS.resultado) || "").toLowerCase();
+      var resOrig = String(pega(i, CAMPOS.resultado) || "").trim();
+      var res = resOrig.toLowerCase();
       var tarefas = (pega(i, CAMPOS.tarefas) || []).map(function (t) {
         var ti = data(pega(t, CAMPOS.tInicio)), tf = data(pega(t, CAMPOS.tFim)), tp = data(pega(t, CAMPOS.tPrazo));
         var noPrazo = pega(t, CAMPOS.tNoPrazo);
@@ -263,21 +348,51 @@
           var resp = pega(t, CAMPOS.tResponsaveis);
           if (Array.isArray(resp) && resp.length) exec = nomeExecutor(resp[0]);
         }
-        return { etapa: nomeEtapa(pega(t, CAMPOS.tNome)), inicio: ti, fim: tf, prazo: tp, atrasada: atrasada, executor: exec, aberta: !tf };
+        var etapa = nomeEtapa(pega(t, CAMPOS.tNome));
+        return {
+          etapa: etapa, inicio: ti, fim: tf, prazo: tp, atrasada: atrasada, executor: exec, aberta: !tf,
+          sistema: CFG.etapasSistema.indexOf(etapa) > -1,
+          tecnico: !!exec && CFG.contasTecnicas.test(exec),
+          retorno: false
+        };
       }).sort(function (a, b) { return (a.inicio || 0) - (b.inicio || 0); });
-      var abertas = tarefas.filter(function (t) { return t.aberta; });
+      // Retorno: a mesma etapa de novo na solicitação. Tarefas paralelas (iniciadas juntas) não contam.
+      var vezes = {}, ultimo = {}, retornos = 0;
+      tarefas.forEach(function (t) {
+        if (t.sistema) return;
+        var paralela = t.inicio && ultimo[t.etapa] && (t.inicio - ultimo[t.etapa]) < 60000;
+        if (vezes[t.etapa] && !paralela) { t.retorno = true; retornos++; }
+        vezes[t.etapa] = (vezes[t.etapa] || 0) + 1;
+        if (t.inicio) ultimo[t.etapa] = t.inicio;
+      });
+      var abertas = tarefas.filter(function (t) { return t.aberta && !t.sistema; });
+      var atual = abertas.length ? abertas[abertas.length - 1] : null;
       var campos = {};
       var cf = pega(i, CAMPOS.campos);
-      if (Array.isArray(cf)) cf.forEach(function (c) { var k = c.name || c.fieldName || c.id; if (k) campos[k] = c.value != null ? c.value : c.values; });
-      else if (cf && typeof cf === "object") campos = cf;
+      if (Array.isArray(cf)) {
+        var vistos = {};
+        cf.forEach(function (c) {
+          var k = c.name || c.fieldName || c.id;
+          if (!k) return;
+          if (vistos[k]) S.grade[k] = 1; // campo repetido = linha de tabela (grid)
+          vistos[k] = 1;
+          campos[k] = c.value != null ? c.value : c.values;
+        });
+      } else if (cf && typeof cf === "object") campos = cf;
+      var cancelada = res.indexOf("cancel") > -1;
       return {
         id: pega(i, CAMPOS.id),
+        link: pega(i, CAMPOS.link),
         inicio: ini,
         fim: fim,
         ativo: !!ativo,
-        cancelada: res.indexOf("cancel") > -1,
+        cancelada: cancelada,
+        resultado: resOrig,
         tarefas: tarefas,
-        etapaAtual: abertas.length ? abertas[abertas.length - 1].etapa : (ativo ? "—" : (res.indexOf("cancel") > -1 ? "Cancelada" : "Concluída")),
+        retornos: retornos,
+        etapaAtual: atual ? atual.etapa : (ativo ? "—" : (cancelada ? "Cancelada" : "Concluída")),
+        tarefaAtual: atual,
+        responsavel: atual ? atual.executor : null,
         atrasada: abertas.some(function (t) { return t.atrasada; }),
         campos: campos
       };
@@ -292,12 +407,13 @@
     } catch (e) {}
     return CFG.camposPorProcesso[flowId] || null;
   }
-  // Campos usados no painel: os configurados; se não houver, os descobertos automaticamente.
+  // Campos de categoria em uso: os classificados após a carga; antes dela, os configurados.
   function camposDoProcesso(flowId) {
-    return camposManuais(flowId) || S.camposAuto[flowId] || [];
+    return S.camposAuto[flowId] || camposManuais(flowId) || [];
   }
+  function camposNumericos(flowId) { return S.camposNum[flowId] || []; }
   function modoAutomatico(flowId) { return !camposManuais(flowId); }
-  var ACENTOS = { solicitacao: "solicitação", descricao: "descrição", observacao: "observação", beneficio: "benefício", area: "área", duvida: "dúvida", codigo: "código", numero: "número", necessario: "necessário", alteracao: "alteração", inclusao: "inclusão", exclusao: "exclusão", operacao: "operação", aprovacao: "aprovação", unidade: "unidade", servico: "serviço", periodo: "período", categoria: "categoria", motivo: "motivo", tipo: "tipo", acao: "ação", gestao: "gestão", situacao: "situação", modalidade: "modalidade", reembolso: "reembolso" };
+  var ACENTOS = { solicitacao: "solicitação", descricao: "descrição", observacao: "observação", beneficio: "benefício", area: "área", duvida: "dúvida", codigo: "código", numero: "número", necessario: "necessário", alteracao: "alteração", inclusao: "inclusão", exclusao: "exclusão", operacao: "operação", aprovacao: "aprovação", aprovada: "aprovada", servico: "serviço", periodo: "período", acao: "ação", gestao: "gestão", situacao: "situação", avaliacao: "avaliação", ia: "IA", epi: "EPI", sesmt: "SESMT", asua: "a sua", polo: "polo", historico: "histórico", concurso: "concurso" };
   function rotuloAuto(nome) {
     var t = nome.replace(/([a-z0-9])([A-Z])/g, "$1 $2").replace(/_/g, " ").toLowerCase().split(" ").map(function (w) { return ACENTOS[w] || w; }).join(" ");
     return t.charAt(0).toUpperCase() + t.slice(1);
@@ -307,7 +423,7 @@
     var chave = CHAVE + ":auto:" + proc.flowId;
     try {
       var c = JSON.parse(localStorage.getItem(chave) || "null");
-      if (c && c.campos && Date.now() - c.em < 7 * 86400000) return c.campos;
+      if (c && c.campos && Date.now() - c.em < 7 * DIA) { (c.grade || []).forEach(function (g) { S.grade[g] = 1; }); return c.campos; }
     } catch (e) {}
     var P = CFG.parametros, corpo = {};
     corpo[P.fluxo] = proc.flowId; corpo[P.inicioDe] = iso(de); corpo[P.inicioAte] = iso(ate); corpo[P.pagina] = 1; corpo[P.porPagina] = 5;
@@ -317,33 +433,54 @@
     var link = Array.isArray(lote) && lote.length ? lote[0].reportLink : null;
     if (!link) return [];
     var html = await (await fetch(link, { credentials: "same-origin" })).text();
-    var doc = new DOMParser().parseFromString(html, "text/html"), vistos = {}, nomes = [];
+    var doc = new DOMParser().parseFromString(html, "text/html"), vistos = {}, nomes = [], grade = [];
     doc.querySelectorAll("[xname]").forEach(function (e) {
       var n = String(e.getAttribute("xname")).replace(/^inp/, "");
-      if (!n || vistos[n]) return;
+      if (!n) return;
+      if (vistos[n]) { if (grade.indexOf(n) < 0) grade.push(n); return; } // repetido na tela = coluna de tabela
       vistos[n] = 1;
       if (!CFG.camposSensiveis.test(n)) nomes.push(n);
     });
-    try { localStorage.setItem(chave, JSON.stringify({ em: Date.now(), campos: nomes })); } catch (e) {}
+    grade.forEach(function (g) { S.grade[g] = 1; });
+    try { localStorage.setItem(chave, JSON.stringify({ em: Date.now(), campos: nomes, grade: grade })); } catch (e) {}
     return nomes;
   }
-  // Mantém só campos de categoria: preenchidos, com 2 a N valores que se repetem e texto curto.
-  function classificar(nomes, sol) {
-    return nomes.filter(function (n) {
-      var cont = {}, preench = 0, tam = 0;
-      sol.forEach(function (s) { var v = valorCampo(s, n); if (v) { preench++; tam += v.length; cont[v] = 1; } });
+  function tipoValores(nome, vals) {
+    var num = vals.every(function (v) { return /^-?\d+([.,]\d+)?$/.test(v); });
+    if (num) return CFG.camposCodigo.test(nome) ? "cat" : "num";
+    if (vals.every(function (v) { return /^\d{4}-\d{2}-\d{2}|^\d{2}\/\d{2}\/\d{4}/.test(v); })) return "data";
+    return "cat";
+  }
+  // Separa categoria e número; descarta datas, tabelas (campos repetidos) e, na descoberta automática,
+  // texto livre (valores longos ou quase todos diferentes).
+  function classificar(campos, sol, auto) {
+    var cat = [], num = [];
+    campos.forEach(function (c) {
+      var n = c.campo;
+      if (S.grade[n]) return;
+      var vals = [];
+      sol.forEach(function (s) { var v = valorCampo(s, n); if (v) vals.push(v); });
+      if (!vals.length) { if (!auto) cat.push(c); return; }
+      var tipo = tipoValores(n, vals);
+      if (tipo === "num") { num.push(c); return; }
+      if (tipo === "data") return;
+      if (!auto) { cat.push(c); return; }
+      var cont = {}, tam = 0;
+      vals.forEach(function (v) { cont[v] = 1; tam += v.length; });
       var dist = Object.keys(cont).length;
-      if (!preench || dist < 2 || dist > CFG.maxValoresCategoria) return false;
-      if (tam / preench > 60) return false;
-      if (dist === preench && preench >= 8) return false;
-      return true;
-    }).map(function (n) { return { campo: n, rotulo: rotuloAuto(n) }; });
+      if (dist < 2 || dist > CFG.maxValoresCategoria) return;
+      if (tam / vals.length > 60) return;
+      if (dist === vals.length && vals.length >= 8) return;
+      cat.push(c);
+    });
+    return { cat: cat, num: num };
   }
   function valorCampo(s, campo) {
     var v = s.campos[campo];
     if (Array.isArray(v)) v = v.join(", ");
     return v == null ? "" : String(v).trim();
   }
+  function numero(v) { var n = parseFloat(String(v).replace(",", ".")); return isNaN(n) ? null : n; }
   function passaFiltros(s, ignorar) {
     for (var k in S.filtros) {
       if (k !== ignorar && (valorCampo(s, k) || "Não informado") !== S.filtros[k]) return false;
@@ -359,12 +496,16 @@
   function textoFiltros() {
     return Object.keys(S.filtros).map(function (k) { return rotuloCampo(k) + " = " + S.filtros[k]; }).join(" · ");
   }
-  function noPeriodo(d) { return !!d && d >= S.de && d <= S.ate; }
+  function noPeriodo(d) { return entre(d, S.de, S.ate); }
   function rotuloPeriodo() { return S.periodo === "custom" ? fmtData(S.de) + " a " + fmtData(S.ate) : "últimos " + S.periodo + " dias"; }
   function definirDias(n) {
-    S.periodo = n; S.ate = new Date(); S.de = new Date(Date.now() - n * 86400000);
+    S.periodo = n; S.ate = new Date(); S.de = new Date(Date.now() - n * DIA);
   }
-  // Valores de um campo no período, respeitando os outros filtros (as listas se ajustam umas às outras).
+  // Início da janela que precisa estar carregada: período anterior + histórico antes dele.
+  function inicioNecessario() {
+    var dur = S.ate - S.de;
+    return new Date(S.de.getTime() - dur - CFG.historicoDias * DIA);
+  }
   function valoresDoCampo(campo) {
     var m = {};
     S.sol.forEach(function (s) {
@@ -374,141 +515,189 @@
     });
     return Object.keys(m).map(function (k) { return { valor: k, q: m[k] }; }).sort(function (a, b) { return b.q - a.q; });
   }
-  // Distribuição de um campo nas solicitações abertas no período (ignora o filtro do próprio campo).
+  // Distribuição de um campo nas entradas do período (ignora o filtro do próprio campo).
   function distribuicao(campo) {
     var base = S.sol.filter(function (s) { return noPeriodo(s.inicio) && passaFiltros(s, campo); });
     var m = {};
     base.forEach(function (s) {
       var v = valorCampo(s, campo) || "Não informado";
-      var d = m[v] || (m[v] = { valor: v, q: 0, ciclos: [], atraso: 0 });
+      var d = m[v] || (m[v] = { valor: v, q: 0, lts: [], atraso: 0 });
       d.q++;
-      if (s.atrasada || s.tarefas.some(function (t) { return t.atrasada; })) d.atraso++;
-      if (!s.ativo && !s.cancelada && s.inicio && s.fim) d.ciclos.push(dias(s.inicio, s.fim));
+      if (s.atrasada) d.atraso++;
+      if (!s.ativo && !s.cancelada && s.inicio && s.fim) d.lts.push(dias(s.inicio, s.fim));
     });
     return Object.keys(m).map(function (k) {
       var d = m[k];
-      return { valor: d.valor, q: d.q, pct: base.length ? d.q / base.length : 0, ciclo: d.ciclos.length ? d.ciclos.reduce(function (a, b) { return a + b; }, 0) / d.ciclos.length : null, pctAtraso: d.q ? d.atraso / d.q : 0 };
+      return { valor: d.valor, q: d.q, pct: base.length ? d.q / base.length : 0, lead: quantil(d.lts, 0.5), nLead: d.lts.length, pctAtraso: d.q ? d.atraso / d.q : 0 };
     }).sort(function (a, b) { return b.q - a.q; });
-  }
-  function assuntosHtml() {
-    var flow = lista()[S.proc].flowId, cs = camposDoProcesso(flow);
-    var config = '<details class="va-noprint" style="margin-top:10px"><summary style="cursor:pointer;font-size:12px;color:#c9c3e6">Configurar campos deste processo</summary><form data-acao="campos" style="display:flex;flex-wrap:wrap;gap:8px;margin-top:8px;align-items:flex-end"><label style="flex:1 1 420px;font-size:12px;color:#c9c3e6">' + (modoAutomatico(flow) ? "Campos descobertos automaticamente. Para fixar uma lista ou renomear, edite e salve. Deixe vazio e salve para voltar à descoberta automática. " : "Lista configurada. Deixe vazio e salve para usar a descoberta automática. ") + 'Nomes técnicos separados por vírgula; use nome=Rótulo para dar um nome amigável. Só campos de categoria: nunca nome, CPF, e-mail, telefone, dados bancários ou de saúde.<textarea name="lista" rows="2" style="width:100%;margin-top:6px;border-radius:10px;border:1px solid rgba(254,197,62,.45);background:#241f42;color:#fff;padding:8px;font:13px Consolas,monospace">' + esc(cs.map(function (c) { return c.campo + (c.rotulo !== c.campo ? "=" + c.rotulo : ""); }).join(", ")) + '</textarea></label><button class="va-btn" type="submit">Salvar e atualizar</button></form></details>';
-    if (!cs.length) return '<section class="va-card" style="margin-top:16px"><h2>Do que tratam as solicitações</h2><div class="va-sub">Nenhum campo de categoria encontrado para este processo.</div>' + config + "</section>";
-    if (!S.campoAba || !cs.some(function (c) { return c.campo === S.campoAba; })) S.campoAba = cs[0].campo;
-    var abas = cs.map(function (c) { return '<button class="va-btn' + (c.campo === S.campoAba ? " on" : "") + '" data-campo-aba="' + esc(c.campo) + '" style="height:32px;font-size:12px">' + esc(c.rotulo) + "</button>"; }).join("");
-    var d = distribuicao(S.campoAba), max = d.length ? d[0].q : 1, top = d.slice(0, 10);
-    var linhas = top.map(function (x) {
-      var sel = S.filtros[S.campoAba] === x.valor;
-      return '<button data-valor="' + esc(x.valor) + '" aria-pressed="' + !!sel + '" style="display:grid;grid-template-columns:minmax(140px,2fr) 3fr 60px 70px 80px;gap:10px;align-items:center;width:100%;padding:7px 8px;border-radius:10px;border:1px solid ' + (sel ? "#fec53e" : "transparent") + ";background:" + (sel ? "rgba(254,197,62,.12)" : "transparent") + ';color:#f4f2fb;font:13px Inter,Segoe UI,sans-serif;text-align:left;cursor:pointer"><span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="' + esc(x.valor) + '">' + esc(x.valor) + '</span><span class="va-barra"><i style="width:' + (x.q / max * 100) + '%;background:linear-gradient(90deg,#fec53e,#a99cf0)"></i></span><b class="num">' + fmtInt(x.q) + '</b><span class="num" style="color:#c9c3e6">' + Math.round(x.pct * 100) + '%</span><span class="num" style="color:#c9c3e6">' + fmt1(x.ciclo) + " d</span></button>";
-    }).join("");
-    var resto = d.length > 10 ? '<div class="va-sub" style="margin-top:6px">+ ' + (d.length - 10) + " outros valores (todos no Excel)</div>" : "";
-    return '<section class="va-card" style="margin-top:16px"><div style="display:flex;flex-wrap:wrap;justify-content:space-between;gap:10px;align-items:baseline"><div><h2>Do que tratam as solicitações</h2><div class="va-sub">Abertas no período (' + esc(rotuloPeriodo()) + ') · clique num valor para filtrar o painel inteiro</div></div><div role="group" aria-label="Campo analisado" style="display:flex;flex-wrap:wrap;gap:6px">' + abas + "</div></div>" +
-      '<div style="display:grid;grid-template-columns:minmax(140px,2fr) 3fr 60px 70px 80px;gap:10px;padding:10px 8px 4px;font-size:11px;color:#a9a2cf"><span>Valor</span><span></span><span class="num">Qtd.</span><span class="num">%</span><span class="num">Ciclo</span></div>' +
-      (linhas || '<div class="va-sub" style="padding:8px">Nenhuma solicitação aberta no período.</div>') + resto + config + "</section>";
   }
 
   // ======================= CÁLCULOS =======================
   function calcular() {
-    var agora = new Date(), de = S.de, ate = S.ate;
-    var sol = filtrados();
-    var abertas = sol.filter(function (s) { return s.ativo; });
-    var concl = sol.filter(function (s) { return !s.ativo && !s.cancelada && noPeriodo(s.fim); });
-    var canc = sol.filter(function (s) { return s.cancelada && noPeriodo(s.fim); });
-    var abertasNoPeriodo = sol.filter(function (s) { return noPeriodo(s.inicio); });
-    var cicloAbertas = abertasNoPeriodo.filter(function (s) { return !s.ativo && !s.cancelada && s.fim; }).map(function (s) { return dias(s.inicio, s.fim); });
-    var consulta = {
-      total: abertasNoPeriodo.length,
-      andamento: abertasNoPeriodo.filter(function (s) { return s.ativo; }).length,
-      concluidas: abertasNoPeriodo.filter(function (s) { return !s.ativo && !s.cancelada; }).length,
-      canceladas: abertasNoPeriodo.filter(function (s) { return s.cancelada; }).length,
-      ciclo: cicloAbertas.length ? cicloAbertas.reduce(function (a, b) { return a + b; }, 0) / cicloAbertas.length : null,
-      pctAtraso: abertasNoPeriodo.length ? abertasNoPeriodo.filter(function (s) { return s.tarefas.some(function (t) { return t.atrasada; }); }).length / abertasNoPeriodo.length : 0
+    var agora = new Date(), de = S.de, ate = S.ate, dur = ate - de, H = CFG.historicoDias * DIA;
+    var deAnt = new Date(de.getTime() - dur);
+    var todos = filtrados(), sla = slaDias(), flow = lista()[S.proc].flowId;
+
+    // Fluxo de um intervalo. Só entram solicitações abertas até H dias antes do intervalo,
+    // para o período atual e o anterior serem comparáveis.
+    function fluxo(a, b) {
+      var piso = new Date(a.getTime() - H);
+      var pool = todos.filter(function (s) { return s.inicio && s.inicio >= piso; });
+      var ent = pool.filter(function (s) { return entre(s.inicio, a, b); });
+      var concl = pool.filter(function (s) { return !s.ativo && !s.cancelada && entre(s.fim, a, b); });
+      var canc = pool.filter(function (s) { return s.cancelada && entre(s.fim, a, b); });
+      var lt = concl.map(function (s) { return dias(s.inicio, s.fim); });
+      var noPrazo = null, base = 0, ok = 0;
+      if (sla) { base = lt.length; ok = lt.filter(function (x) { return x <= sla; }).length; }
+      else pool.forEach(function (s) { s.tarefas.forEach(function (t) { if (!t.aberta && !t.sistema && t.prazo && entre(t.fim, a, b)) { base++; if (!t.atrasada) ok++; } }); });
+      noPrazo = base ? ok / base : null;
+      return {
+        ent: ent, concl: concl, pool: pool,
+        entradas: ent.length, concluidas: concl.length, canceladas: canc.length,
+        nLt: lt.length, ltMed: quantil(lt, 0.5), ltP85: quantil(lt, 0.85),
+        noPrazo: noPrazo, baseSla: base,
+        retrabalho: concl.length ? concl.filter(function (s) { return s.retornos > 0; }).length / concl.length : null
+      };
+    }
+    var atual = fluxo(de, ate);
+    var ant = S.janelaDe && new Date(deAnt.getTime() - H) >= new Date(S.janelaDe.getTime() - 1000) ? fluxo(deAnt, de) : null;
+
+    // Estoque agora (ignora o período; respeita os filtros de campo)
+    var abertas = todos.filter(function (s) { return s.ativo; });
+    var idades = abertas.filter(function (s) { return s.inicio; }).map(function (s) { return dias(s.inicio, agora); });
+    var estoque = {
+      andamento: abertas.length,
+      vencidas: abertas.filter(function (s) { return s.atrasada; }).length,
+      idadeMed: quantil(idades, 0.5),
+      idadeMax: idades.length ? Math.max.apply(null, idades) : null,
+      maisAntigas: abertas.filter(function (s) { return s.inicio; }).sort(function (a, b) { return a.inicio - b.inicio; }).slice(0, 5),
+      acimaP85: atual.nLt >= CFG.minAmostra ? idades.filter(function (x) { return x > atual.ltP85; }).length : null
     };
-    var ciclos = concl.filter(function (s) { return s.inicio; }).map(function (s) { return dias(s.inicio, s.fim); });
-    var tarefasAbertasAtrasadas = 0;
-    abertas.forEach(function (s) { s.tarefas.forEach(function (t) { if (t.aberta && t.atrasada) tarefasAbertasAtrasadas++; }); });
+    var faixas = [["Até 2 dias", -1, 2], ["3 a 7 dias", 2, 7], ["8 a 15 dias", 7, 15], ["Mais de 15", 15, 1e9]].map(function (f) {
+      return { rot: f[0], q: idades.filter(function (d) { return d > f[1] && d <= f[2]; }).length };
+    });
 
     // Etapas
     var mapa = {}, ordem = [];
-    sol.forEach(function (s) {
+    function reg(nome) {
+      if (!mapa[nome]) { mapa[nome] = { pos: [], dur: [], comPrazo: 0, noPrazo: 0, abertas: 0, vencidas: 0, idades: [], passagens: 0, retornos: 0, resp: {} }; ordem.push(nome); }
+      return mapa[nome];
+    }
+    var pisoP = new Date(de.getTime() - H);
+    todos.forEach(function (s) {
       s.tarefas.forEach(function (t) {
-        if (!mapa[t.etapa]) { mapa[t.etapa] = { nome: t.etapa, andamento: 0, atraso: 0, concluidas: 0, noPrazo: 0, comPrazo: 0, duracoes: [], pos: [] }; ordem.push(t.etapa); }
-        var e = mapa[t.etapa];
-        e.pos.push(t.inicio ? t.inicio.getTime() - (s.inicio ? s.inicio.getTime() : 0) : 0);
-        if (t.aberta) { e.andamento++; if (t.atrasada) e.atraso++; }
-        else {
-          e.concluidas++;
-          if (t.inicio && t.fim) e.duracoes.push(dias(t.inicio, t.fim));
+        if (t.sistema) return;
+        var e = reg(t.etapa);
+        if (t.inicio && s.inicio) e.pos.push(t.inicio - s.inicio);
+        if (t.aberta) {
+          if (!s.ativo) return;
+          e.abertas++;
+          if (t.atrasada) e.vencidas++;
+          if (t.inicio) e.idades.push(dias(t.inicio, agora));
+          if (t.executor && !t.tecnico) e.resp[t.executor] = (e.resp[t.executor] || 0) + 1;
+        } else if (entre(t.fim, de, ate) && s.inicio && s.inicio >= pisoP) {
+          if (t.inicio) e.dur.push(dias(t.inicio, t.fim));
           if (t.prazo) { e.comPrazo++; if (!t.atrasada) e.noPrazo++; }
         }
+        if (entre(t.inicio, de, ate)) { e.passagens++; if (t.retorno) e.retornos++; }
       });
     });
     var etapas = ordem.map(function (k) {
       var e = mapa[k];
-      var med = e.duracoes.length ? e.duracoes.reduce(function (a, b) { return a + b; }, 0) / e.duracoes.length : null;
-      var posMed = e.pos.reduce(function (a, b) { return a + b; }, 0) / (e.pos.length || 1);
-      return { nome: e.nome, andamento: e.andamento, atraso: e.atraso, concluidas: e.concluidas, tempo: med, pctPrazo: e.comPrazo ? e.noPrazo / e.comPrazo : null, pctAtraso: e.andamento ? e.atraso / e.andamento : 0, pos: posMed };
-    }).sort(function (a, b) { return a.pos - b.pos; });
+      var respTop = Object.keys(e.resp).sort(function (a, b) { return e.resp[b] - e.resp[a]; })[0] || null;
+      return {
+        nome: k, pos: quantil(e.pos, 0.5) || 0,
+        abertas: e.abertas, vencidas: e.vencidas, idadeMed: quantil(e.idades, 0.5),
+        concluidas: e.dur.length, med: quantil(e.dur, 0.5), p85: quantil(e.dur, 0.85),
+        pctPrazo: e.comPrazo ? e.noPrazo / e.comPrazo : null, nPrazo: e.comPrazo,
+        passagens: e.passagens, pctRetorno: e.passagens ? e.retornos / e.passagens : null,
+        tempo: soma(e.dur) + soma(e.idades), respTop: respTop
+      };
+    }).filter(function (e) { return e.abertas || e.concluidas || e.passagens; })
+      .sort(function (a, b) { return a.pos - b.pos; });
+    var tempoTot = soma(etapas.map(function (e) { return e.tempo; }));
+    etapas.forEach(function (e) { e.part = tempoTot ? e.tempo / tempoTot : 0; });
 
-    // Analistas
-    var am = {};
-    sol.forEach(function (s) {
+    // Analistas: tarefas concluídas no período + abertas agora
+    var am = {}, tec = { n: 0, contas: {} };
+    todos.forEach(function (s) {
       s.tarefas.forEach(function (t) {
-        if (!t.executor || CFG.etapasForaDaCarga.indexOf(t.etapa) > -1) return;
-        var a = am[t.executor] || (am[t.executor] = { nome: t.executor, concluidas: 0, comVoce: 0, dur: [], noPrazo: 0, comPrazo: 0 });
-        if (t.aberta) a.comVoce++;
-        else { a.concluidas++; if (t.inicio && t.fim) a.dur.push(dias(t.inicio, t.fim)); if (t.prazo) { a.comPrazo++; if (!t.atrasada) a.noPrazo++; } }
+        if (!t.executor || t.sistema || CFG.etapasForaDaCarga.indexOf(t.etapa) > -1) return;
+        var conta = (t.aberta && s.ativo) || (!t.aberta && entre(t.fim, de, ate));
+        if (!conta) return;
+        if (t.tecnico) { tec.n++; tec.contas[t.executor] = 1; return; }
+        var a = am[t.executor] || (am[t.executor] = { nome: t.executor, concluidas: 0, abertas: 0, dur: [], comPrazo: 0, noPrazo: 0 });
+        if (t.aberta) a.abertas++;
+        else { a.concluidas++; if (t.inicio) a.dur.push(dias(t.inicio, t.fim)); if (t.prazo) { a.comPrazo++; if (!t.atrasada) a.noPrazo++; } }
       });
     });
     var analistas = Object.keys(am).map(function (k) {
       var a = am[k];
-      return { nome: a.nome, concluidas: a.concluidas, comVoce: a.comVoce, tempo: a.dur.length ? a.dur.reduce(function (x, y) { return x + y; }, 0) / a.dur.length : null, pctPrazo: a.comPrazo ? a.noPrazo / a.comPrazo : null };
-    }).sort(function (a, b) { return (b.concluidas + b.comVoce) - (a.concluidas + a.comVoce); });
+      return { nome: a.nome, concluidas: a.concluidas, abertas: a.abertas, med: quantil(a.dur, 0.5), pctPrazo: a.comPrazo ? a.noPrazo / a.comPrazo : null, nPrazo: a.comPrazo };
+    }).sort(function (a, b) { return (b.concluidas + b.abertas) - (a.concluidas + a.abertas); });
 
-    // Envelhecimento das abertas
-    var faixas = [["Até 2 dias", 0, 2], ["3 a 7 dias", 2, 7], ["8 a 15 dias", 7, 15], ["Mais de 15", 15, 1e9]].map(function (f) {
-      return { rot: f[0], q: abertas.filter(function (s) { var d = s.inicio ? dias(s.inicio, agora) : 0; return d > f[1] && d <= f[2] || (f[1] === 0 && d <= f[2]); }).length };
-    });
-
-    // Série temporal (dia / semana / mês conforme período)
+    // Série: entradas, conclusões e estoque no fim de cada intervalo
     var R = Math.max(1, dias(de, ate)), passo = R <= 14 ? 1 : R <= 100 ? 7 : 30;
     var nBaldes = Math.ceil(R / passo), serie = [];
     for (var b = 0; b < nBaldes; b++) {
-      var iniB = new Date(de.getTime() + b * passo * 86400000), fimB = new Date(Math.min(ate.getTime(), iniB.getTime() + passo * 86400000));
+      var iniB = new Date(de.getTime() + b * passo * DIA), fimB = new Date(Math.min(ate.getTime(), iniB.getTime() + passo * DIA));
+      var dentro = function (d) { return !!d && (b === 0 ? d >= iniB : d > iniB) && d <= fimB; };
       serie.push({
         rot: passo === 30 ? iniB.toLocaleDateString("pt-BR", { month: "short", year: "2-digit" }).replace(". de ", "/").replace(".", "") : iniB.toLocaleDateString("pt-BR", { day: "2-digit", month: "2-digit" }),
-        ab: sol.filter(function (s) { return s.inicio && s.inicio > iniB && s.inicio <= fimB; }).length,
-        co: sol.filter(function (s) { return !s.ativo && !s.cancelada && s.fim && s.fim > iniB && s.fim <= fimB; }).length
+        ab: atual.pool.filter(function (s) { return dentro(s.inicio); }).length,
+        co: atual.pool.filter(function (s) { return !s.ativo && !s.cancelada && dentro(s.fim); }).length,
+        wip: todos.filter(function (s) { return s.inicio && s.inicio <= fimB && (!s.fim || s.fim > fimB); }).length
       });
     }
 
-    var tarefasConcl = 0, tarefasConclPrazo = 0, tarefasComPrazo = 0;
-    sol.forEach(function (s) { s.tarefas.forEach(function (t) { if (!t.aberta) { tarefasConcl++; if (t.prazo) { tarefasComPrazo++; if (!t.atrasada) tarefasConclPrazo++; } } }); });
+    // Resultados do fluxo (concluídas no período)
+    var rm = {};
+    atual.concl.forEach(function (s) { var r = s.resultado || "Sem resultado informado"; rm[r] = (rm[r] || 0) + 1; });
+    var resultados = Object.keys(rm).map(function (k) { return { valor: k, q: rm[k], pct: rm[k] / atual.concl.length }; }).sort(function (a, b) { return b.q - a.q; });
 
-    return {
-      consulta: consulta,
-      kpis: {
-        andamento: abertas.length,
-        concluidas: concl.length,
-        atraso: tarefasAbertasAtrasadas,
-        ciclo: ciclos.length ? ciclos.reduce(function (a, b) { return a + b; }, 0) / ciclos.length : null
-      },
-      gauges: [
-        { rot: "Tarefas no prazo", v: tarefasComPrazo ? tarefasConclPrazo / tarefasComPrazo : null, cor: "#fec53e" },
-        { rot: "Concluídas", v: abertasNoPeriodo.length ? abertasNoPeriodo.filter(function (s) { return !s.ativo && !s.cancelada; }).length / abertasNoPeriodo.length : null, cor: "#a99cf0" },
-        { rot: "Canceladas", v: (concl.length + canc.length) ? canc.length / (concl.length + canc.length) : null, cor: "#ff8a80" }
-      ],
-      etapas: etapas, analistas: analistas, faixas: faixas, serie: serie
-    };
+    // Campos numéricos (entradas do período)
+    var numericos = camposNumericos(flow).map(function (c) {
+      var v = atual.ent.map(function (s) { return numero(valorCampo(s, c.campo)); }).filter(function (x) { return x != null; });
+      return { rotulo: c.rotulo, n: v.length, soma: soma(v), media: media(v), med: quantil(v, 0.5) };
+    }).filter(function (x) { return x.n; });
+
+    var c = { atual: atual, ant: ant, estoque: estoque, faixas: faixas, etapas: etapas, analistas: analistas, tecnicas: tec, serie: serie, resultados: resultados, numericos: numericos, sla: sla };
+    c.insights = insights(c);
+    return c;
+  }
+
+  // Frases geradas por regras simples e auditáveis. Cada uma traz o número que a sustenta.
+  function insights(c) {
+    var out = [], a = c.atual, p = c.ant, min = CFG.minAmostra;
+    if (a.concluidas > 0 && pequena(a.nLt)) out.push(["info", "Só " + a.nLt + " solicitações concluídas no período. Tempos e percentuais ainda são indicativos (mínimo para conclusões: " + min + ")."]);
+    var saidas = a.concluidas + a.canceladas;
+    if (a.entradas >= min && a.entradas > saidas * 1.1) out.push(["alerta", "Entraram " + fmtInt(a.entradas) + " e saíram " + fmtInt(saidas) + " solicitações no período: o estoque tende a crescer."]);
+    else if (saidas >= min && saidas > a.entradas * 1.1) out.push(["ok", "Saíram " + fmtInt(saidas) + " e entraram " + fmtInt(a.entradas) + " solicitações no período: o estoque está diminuindo."]);
+    if (p && a.nLt >= min && p.nLt >= min && p.ltMed > 0) {
+      var v = (a.ltMed - p.ltMed) / p.ltMed;
+      if (Math.abs(v) >= 0.15) out.push([v > 0 ? "alerta" : "ok", "O lead time mediano " + (v > 0 ? "subiu " : "caiu ") + Math.abs(Math.round(v * 100)) + "% em relação ao período anterior (" + fmtDur(p.ltMed) + " → " + fmtDur(a.ltMed) + ")."]);
+    }
+    var top = c.etapas.slice().sort(function (x, y) { return y.part - x.part; })[0];
+    if (top && c.etapas.length > 1 && top.part >= 0.35) out.push(["alerta", "A etapa \"" + top.nome + "\" concentra " + Math.round(top.part * 100) + "% do tempo gasto nas etapas (concluídas no período + tarefas paradas nela)."]);
+    c.etapas.forEach(function (e) {
+      if (e.passagens >= min && e.pctRetorno >= 0.1) out.push(["alerta", Math.round(e.pctRetorno * 100) + "% das passagens por \"" + e.nome + "\" foram retornos (" + e.passagens + " passagens no período)."]);
+    });
+    if (c.estoque.acimaP85) out.push(["alerta", c.estoque.acimaP85 + (c.estoque.acimaP85 === 1 ? " solicitação em andamento já passou" : " solicitações em andamento já passaram") + " do tempo em que 85% costumam ser concluídas (" + fmtDur(a.ltP85) + ")."]);
+    if (c.estoque.vencidas) {
+      var ev = c.etapas.slice().sort(function (x, y) { return y.vencidas - x.vencidas; })[0];
+      out.push(["alerta", c.estoque.vencidas + (c.estoque.vencidas === 1 ? " solicitação em andamento tem tarefa vencida" : " solicitações em andamento têm tarefa vencida") + (ev && ev.vencidas ? "; a maior parte está em \"" + ev.nome + "\" (" + ev.vencidas + ")" : "") + "."]);
+    }
+    if (S.truncado) out.unshift(["alerta", "A consulta atingiu o limite de páginas da API. Os números abaixo podem estar incompletos."]);
+    return out;
   }
 
   // ======================= CARGA =======================
   async function carregar(manterFiltros) {
     var proc = lista()[S.proc];
-    S.carregando = true; S.erro = ""; S.aviso = ""; S.etapaSel = null;
+    S.carregando = true; S.erro = ""; S.aviso = ""; S.etapaSel = null; S.pag = 0; S.tabEtapa = null;
     if (!manterFiltros) { S.filtros = {}; S.linhas = [""]; }
     desenhar();
-    var agora = new Date(), de = new Date(Math.min(S.de.getTime(), agora - 90 * 86400000));
+    var agora = new Date(), de = inicioNecessario();
     S.janelaDe = de;
     try {
       if (!proc || !proc.flowId) throw new Error("Informe o código do processo no campo Código.");
@@ -523,11 +712,16 @@
           S.aviso = "O relatório não respondeu (" + e.message + "). Mostrando só as solicitações em que você participa.";
           S.brutos = await buscarLista(proc, de);
           S.fonte = "Lista /api/2/instances (só as suas)";
+          S.truncado = false;
         } else throw e;
       }
       S.sol = normalizar(S.brutos);
       S.consultadoEm = new Date();
-      if (modoAutomatico(proc.flowId)) S.camposAuto[proc.flowId] = classificar(S.descobertos[proc.flowId] || [], S.sol);
+      var auto = modoAutomatico(proc.flowId);
+      var base = auto ? (S.descobertos[proc.flowId] || []).map(function (n) { return { campo: n, rotulo: rotuloAuto(n) }; }) : camposManuais(proc.flowId);
+      var cl = classificar(base, S.sol, auto);
+      S.camposAuto[proc.flowId] = cl.cat;
+      S.camposNum[proc.flowId] = cl.num;
       if (S.brutos.length) atualizarNome(proc.flowId, pega(S.brutos[0], CAMPOS.processo));
       S.diag = montarDiagnostico(S.brutos);
       if (CFG.diagnostico) console.info("[Analytics Vitru] diagnóstico", S.diag);
@@ -544,15 +738,23 @@
     var i = brutos[0], tarefas = pega(i, CAMPOS.tarefas) || [];
     var concluida = brutos.find(function (b) { return (pega(b, CAMPOS.tarefas) || []).some(function (t) { return pega(t, CAMPOS.tFim); }); }) || i;
     var tc = (pega(concluida, CAMPOS.tarefas) || []).find(function (t) { return pega(t, CAMPOS.tFim); }) || tarefas[0] || {};
+    var flow = (lista()[S.proc] || {}).flowId;
+    var cf = pega(i, CAMPOS.campos);
+    var nomesForm = Array.isArray(cf) ? cf.map(function (x) { return x.name || x.fieldName || x.id; }) : cf ? Object.keys(cf) : [];
     return {
       total: brutos.length,
+      janelaConsultada: fmtData(S.janelaDe) + " a " + fmtData(new Date()),
+      limiteDePaginasAtingido: S.truncado,
       camposSolicitacao: Object.keys(i),
       camposTarefa: Object.keys(tc),
-      camposFormulario: (function () { var c = pega(i, CAMPOS.campos); return Array.isArray(c) ? c.map(function (x) { return x.name || x.fieldName || x.id; }) : c ? Object.keys(c) : []; })(),
-      camposDescobertos: (S.descobertos[(lista()[S.proc] || {}).flowId] || []).length,
-      camposDeCategoria: camposDoProcesso((lista()[S.proc] || {}).flowId).map(function (c) { return c.campo; }),
+      camposFormulario: nomesForm.filter(function (n, k) { return nomesForm.indexOf(n) === k; }),
+      camposDeTabela: Object.keys(S.grade),
+      camposDescobertos: (S.descobertos[flow] || []).length,
+      camposDeCategoria: camposDoProcesso(flow).map(function (c) { return c.campo; }),
+      camposNumericos: camposNumericos(flow).map(function (c) { return c.campo; }),
       executorEncontrado: !!nomeExecutor(pega(tc, CAMPOS.tExecutor)),
-      prazoEncontrado: !!pega(tc, CAMPOS.tPrazo)
+      prazoDaTarefaEncontrado: !!pega(tc, CAMPOS.tPrazo),
+      slaDoProcessoConfigurado: slaDias()
     };
   }
 
@@ -562,26 +764,56 @@
       var s = document.createElement("script"); s.src = src; s.onload = ok; s.onerror = falha; document.head.appendChild(s);
     });
   }
+  function dur2(v) { return v == null ? "" : +v.toFixed(2); }
+  function pct2(v) { return v == null ? "" : Math.round(v * 100) + "%"; }
+  function linhasTabela() {
+    var agora = new Date();
+    return filtrados().filter(function (s) { return s.ativo || noPeriodo(s.inicio); }).map(function (s) {
+      var t = s.tarefaAtual;
+      return {
+        s: s, id: s.id, link: s.link, inicio: s.inicio, fim: s.fim,
+        situacao: s.ativo ? "Em andamento" : s.cancelada ? "Cancelada" : "Concluída",
+        etapa: s.etapaAtual, resp: s.responsavel || "",
+        tempo: s.inicio ? dias(s.inicio, s.ativo ? agora : (s.fim || agora)) : null,
+        tempoEtapa: t && t.inicio ? dias(t.inicio, agora) : null,
+        vencida: s.atrasada, retornos: s.retornos
+      };
+    });
+  }
   function linhasExport() {
-    var c = calcular(), proc = lista()[S.proc];
+    var c = calcular(), proc = lista()[S.proc], a = c.atual;
     var cab = [["Painel de analytics - " + proc.nome], ["Período: " + rotuloPeriodo()], ["Exportado por " + usuarioLogado() + " em " + fmtDataHora(new Date()) + " - USO INTERNO"], []];
-    var camposForm = camposDoProcesso(proc.flowId);
     if (temFiltros()) cab.splice(2, 0, ["Filtros: " + textoFiltros()]);
-    var sol = cab.concat([["ID", "Início", "Fim", "Situação", "Etapa atual", "Em atraso"].concat(camposForm.map(function (c) { return c.rotulo; }))]).concat(filtrados().map(function (s) {
-      return [s.id, fmtData(s.inicio), fmtData(s.fim), s.ativo ? "Em andamento" : s.cancelada ? "Cancelada" : "Concluída", s.etapaAtual, s.atrasada ? "Sim" : "Não"].concat(camposForm.map(function (c) { return valorCampo(s, c.campo); }));
+    var camposForm = camposDoProcesso(proc.flowId);
+    var sol = cab.concat([["ID", "Link", "Abertura", "Conclusão", "Situação", "Etapa atual", "Responsável atual", "Lead time ou idade (dias)", "Tempo na etapa atual (dias)", "Tarefa vencida", "Retornos"].concat(camposForm.map(function (f) { return f.rotulo; }))])
+      .concat(linhasTabela().map(function (r) {
+        return [r.id, r.link || "", fmtData(r.inicio), fmtData(r.fim), r.situacao, r.etapa, r.resp, dur2(r.tempo), dur2(r.tempoEtapa), r.vencida ? "Sim" : "Não", r.retornos].concat(camposForm.map(function (f) { return valorCampo(r.s, f.campo); }));
+      }));
+    var dist = cab.concat([["Campo", "Valor", "Entradas", "%", "Lead time mediano (dias)", "Concluídas usadas no lead time", "% com tarefa vencida"]]);
+    camposForm.forEach(function (f) { distribuicao(f.campo).forEach(function (d) { dist.push([f.rotulo, d.valor, d.q, pct2(d.pct), dur2(d.lead), d.nLead, pct2(d.pctAtraso)]); }); });
+    var et = cab.concat([["Etapa", "Em andamento", "Vencidas", "Idade mediana das abertas (dias)", "Concluídas no período", "Tempo mediano (dias)", "Tempo P85 (dias)", "% no prazo", "Passagens no período", "% retorno", "% do tempo"]]).concat(c.etapas.map(function (e) {
+      return [e.nome, e.abertas, e.vencidas, dur2(e.idadeMed), e.concluidas, dur2(e.med), dur2(e.p85), pct2(e.pctPrazo), e.passagens, pct2(e.pctRetorno), pct2(e.part)];
     }));
-    var dist = cab.concat([["Campo", "Valor", "Solicitações", "%", "Ciclo médio (dias)", "% com atraso"]]);
-    camposForm.forEach(function (c) { distribuicao(c.campo).forEach(function (d) { dist.push([c.rotulo, d.valor, d.q, Math.round(d.pct * 100) + "%", d.ciclo == null ? "" : +d.ciclo.toFixed(2), Math.round(d.pctAtraso * 100) + "%"]); }); });
-    var et = cab.concat([["Etapa", "Em andamento", "Em atraso", "Concluídas", "Tempo médio (dias)", "% no prazo"]]).concat(c.etapas.map(function (e) {
-      return [e.nome, e.andamento, e.atraso, e.concluidas, e.tempo == null ? "" : +e.tempo.toFixed(2), e.pctPrazo == null ? "" : Math.round(e.pctPrazo * 100) + "%"];
+    var an = cab.concat([["Analista", "Tarefas concluídas no período", "Tarefas abertas agora", "Tempo mediano (dias)", "% no prazo"]]).concat(c.analistas.map(function (x) {
+      return [x.nome, x.concluidas, x.abertas, dur2(x.med), pct2(x.pctPrazo)];
     }));
-    var an = cab.concat([["Analista", "Concluídas", "Com o analista", "Tempo médio (dias)", "% no prazo"]]).concat(c.analistas.map(function (a) {
-      return [a.nome, a.concluidas, a.comVoce, a.tempo == null ? "" : +a.tempo.toFixed(2), a.pctPrazo == null ? "" : Math.round(a.pctPrazo * 100) + "%"];
-    }));
-    var ind = cab.concat([["Indicador", "Valor"], ["Em andamento", c.kpis.andamento], ["Concluídas no período", c.kpis.concluidas], ["Tarefas em atraso", c.kpis.atraso], ["Ciclo médio (dias)", c.kpis.ciclo == null ? "" : +c.kpis.ciclo.toFixed(2)]])
-      .concat(c.gauges.map(function (g) { return [g.rot, g.v == null ? "" : Math.round(g.v * 100) + "%"]; }))
-      .concat([[], ["Envelhecimento das abertas", ""]]).concat(c.faixas.map(function (f) { return [f.rot, f.q]; }));
-    return { Solicitacoes: sol, Assuntos: dist, Etapas: et, Analistas: an, Indicadores: ind };
+    if (c.tecnicas.n) an.push(["Contas técnicas (" + Object.keys(c.tecnicas.contas).join(", ") + ")", c.tecnicas.n, "", "", ""]);
+    var ind = cab.concat([["Indicador", "Valor", "Período anterior", "Base"],
+      ["Entradas", a.entradas, c.ant ? c.ant.entradas : "", "fluxo do período"],
+      ["Concluídas", a.concluidas, c.ant ? c.ant.concluidas : "", "fluxo do período"],
+      ["Canceladas", a.canceladas, c.ant ? c.ant.canceladas : "", "fluxo do período"],
+      ["Lead time mediano (dias)", dur2(a.ltMed), c.ant ? dur2(c.ant.ltMed) : "", a.nLt + " concluídas"],
+      ["Lead time P85 (dias)", dur2(a.ltP85), c.ant ? dur2(c.ant.ltP85) : "", a.nLt + " concluídas"],
+      ["No prazo", pct2(a.noPrazo), c.ant ? pct2(c.ant.noPrazo) : "", c.sla ? "SLA do processo: " + c.sla + " dias" : "prazo das tarefas (" + a.baseSla + ")"],
+      ["Com retorno", pct2(a.retrabalho), c.ant ? pct2(c.ant.retrabalho) : "", "concluídas no período"],
+      ["Em andamento", c.estoque.andamento, "", "estoque agora"],
+      ["Com tarefa vencida", c.estoque.vencidas, "", "estoque agora"],
+      ["Idade mediana do estoque (dias)", dur2(c.estoque.idadeMed), "", "estoque agora"]])
+      .concat([[], ["Idade do estoque", ""]]).concat(c.faixas.map(function (f) { return [f.rot, f.q]; }))
+      .concat([[], ["Resultado do fluxo (concluídas no período)", ""]]).concat(c.resultados.map(function (r) { return [r.valor, r.q, pct2(r.pct)]; }));
+    var defs = [["Indicador", "O que é", "Como é calculado"]].concat(Object.keys(DEF).map(function (k) { return DEF[k]; }));
+    var ins = [["Tipo", "Insight"]].concat(c.insights.map(function (i) { return [i[0], i[1]]; }));
+    return { Indicadores: ind, Insights: ins, Solicitacoes: sol, Etapas: et, Analistas: an, Assuntos: dist, Definicoes: defs };
   }
   async function exportarExcel() {
     if (!S.sol.length) return avisar("Não há dados para exportar.");
@@ -593,11 +825,10 @@
       Object.keys(abas).forEach(function (k) { window.XLSX.utils.book_append_sheet(wb, window.XLSX.utils.aoa_to_sheet(abas[k]), k); });
       window.XLSX.writeFile(wb, nome + ".xlsx");
     } catch (e) {
-      // Sem acesso ao CDN: gera CSV das solicitações (abre no Excel).
       var csv = abas.Solicitacoes.map(function (l) { return l.map(function (v) { return '"' + String(v == null ? "" : v).replace(/"/g, '""') + '"'; }).join(";"); }).join("\r\n");
-      var a = document.createElement("a");
-      a.href = URL.createObjectURL(new Blob(["\ufeff" + csv], { type: "text/csv;charset=utf-8" }));
-      a.download = nome + ".csv"; a.click();
+      var el = document.createElement("a");
+      el.href = URL.createObjectURL(new Blob(["\ufeff" + csv], { type: "text/csv;charset=utf-8" }));
+      el.download = nome + ".csv"; el.click();
       avisar("Não consegui carregar o gerador de Excel; baixei em CSV.");
     }
   }
@@ -617,30 +848,51 @@
       "#vitru-analytics{position:fixed;inset:0;z-index:99999;overflow:auto;font-family:Inter,Segoe UI,system-ui,sans-serif;color:#f4f2fb;background:radial-gradient(ellipse 60% 55% at 50% 40%,#2b2452 0%,#1d1934 45%,#0f0c1f 100%)}",
       "#vitru-analytics *{box-sizing:border-box}",
       "#vitru-analytics .va-wrap{max-width:1600px;margin:0 auto;padding:18px 22px 28px}",
-      "#vitru-analytics .va-cab{display:flex;flex-wrap:wrap;align-items:center;gap:14px;padding:14px 18px;border-radius:16px;background:rgba(255,255,255,.06);border:1px solid rgba(254,197,62,.28);box-shadow:0 10px 30px rgba(0,0,0,.35);margin-bottom:10px}",
+      "#vitru-analytics .va-cab{display:flex;flex-wrap:wrap;align-items:center;gap:14px;padding:14px 18px;border-radius:16px;background:rgba(255,255,255,.06);border:1px solid rgba(254,197,62,.28);margin-bottom:10px}",
       "#vitru-analytics h1{margin:0;font-size:21px;font-weight:700}",
-      "#vitru-analytics h2{margin:0 0 8px;font-size:14px;font-weight:600}",
-      "#vitru-analytics .va-sub{font-size:12px;color:#c9c3e6}",
+      "#vitru-analytics h2{margin:0 0 4px;font-size:14px;font-weight:600}",
+      "#vitru-analytics .va-sub{font-size:12px;color:#cfc9ea}",
+      "#vitru-analytics .va-sec{font-size:11px;text-transform:uppercase;letter-spacing:1px;color:#fec53e;font-weight:600;margin:0 0 10px}",
       "#vitru-analytics select,#vitru-analytics .va-btn{height:40px;border-radius:10px;font:600 13px Inter,Segoe UI,sans-serif;cursor:pointer}",
       "#vitru-analytics select{min-width:240px;padding:0 10px;border:1px solid rgba(254,197,62,.45);background:#241f42;color:#fff}",
       "#vitru-analytics .va-btn{padding:0 14px;border:1px solid rgba(255,255,255,.22);background:transparent;color:#e9e5fa}",
       "#vitru-analytics .va-btn:hover{background:rgba(254,197,62,.16)}",
       "#vitru-analytics .va-btn.on{background:#fec53e;color:#1d1934;border-color:#fec53e}",
-      "#vitru-analytics .va-btn.pri{background:#fec53e;color:#1d1934;border:0;box-shadow:0 6px 18px rgba(254,197,62,.35)}",
+      "#vitru-analytics .va-btn.pri{background:#fec53e;color:#1d1934;border:0}",
       "#vitru-analytics .va-btn.out{border-color:rgba(254,197,62,.6);color:#fec53e}",
-      "#vitru-analytics .va-status{display:flex;flex-wrap:wrap;gap:10px;align-items:center;font-size:12px;color:#a9a2cf;margin:0 4px 14px}",
+      "#vitru-analytics .va-btn.mini{height:30px;font-size:12px;padding:0 10px}",
+      "#vitru-analytics .va-btn:disabled{opacity:.4;cursor:default}",
+      "#vitru-analytics .va-status{display:flex;flex-wrap:wrap;gap:10px;align-items:center;font-size:12px;color:#bdb6e0;margin:0 4px 14px}",
       "#vitru-analytics .va-tag{padding:3px 10px;border-radius:999px;background:rgba(254,197,62,.14);color:#fec53e;border:1px solid rgba(254,197,62,.4)}",
       "#vitru-analytics .va-alerta{padding:10px 14px;border-radius:12px;background:rgba(200,48,42,.18);border:1px solid #c8302a;color:#ffd6d2;font-size:13px;margin-bottom:12px}",
-      "#vitru-analytics .va-grade{display:flex;flex-wrap:wrap;gap:16px;align-items:stretch}",
-      "#vitru-analytics .va-col{flex:1 1 320px;max-width:390px;min-width:0;display:flex;flex-direction:column;gap:16px}",
+      "#vitru-analytics .va-grade{display:flex;flex-wrap:wrap;gap:16px;align-items:stretch;margin-top:16px}",
+      "#vitru-analytics .va-col{flex:1 1 320px;max-width:400px;min-width:0;display:flex;flex-direction:column;gap:16px}",
       "#vitru-analytics .va-centro{flex:999 1 520px;min-width:0;display:flex;flex-direction:column;gap:14px}",
-      "#vitru-analytics .va-card{padding:15px;border-radius:16px;background:rgba(255,255,255,.05);border:1px solid rgba(255,255,255,.12);box-shadow:0 14px 32px rgba(0,0,0,.4);transition:box-shadow .2s}",
-      "#vitru-analytics .va-card:hover{box-shadow:0 18px 40px rgba(0,0,0,.45),0 0 0 1px rgba(254,197,62,.35) inset}",
-      "#vitru-analytics .va-kpis{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}",
-      "#vitru-analytics .va-kpi{padding:13px 15px;border-radius:14px;background:linear-gradient(160deg,rgba(255,255,255,.10),rgba(255,255,255,.03));border:1px solid rgba(255,255,255,.12);box-shadow:0 12px 28px rgba(0,0,0,.4),0 2px 0 rgba(255,255,255,.08) inset}",
-      "#vitru-analytics .va-kpi small{display:block;font-size:11px;color:#c9c3e6;text-transform:uppercase;letter-spacing:.8px}",
-      "#vitru-analytics .va-kpi b{display:block;font-size:28px;margin-top:4px}",
-      "#vitru-analytics .va-palco{position:relative;height:540px;border-radius:20px;background:rgba(255,255,255,.03);border:1px solid rgba(254,197,62,.22);box-shadow:0 20px 50px rgba(0,0,0,.45) inset;overflow:hidden;perspective:1100px}",
+      "#vitru-analytics .va-card{padding:15px;border-radius:16px;background:rgba(255,255,255,.05);border:1px solid rgba(255,255,255,.12)}",
+      "#vitru-analytics .va-tiles{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px}",
+      "#vitru-analytics .va-kpis{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}",
+      "#vitru-analytics .va-kpi{padding:12px 14px;border-radius:12px;background:rgba(255,255,255,.06);border:1px solid rgba(255,255,255,.12);cursor:help}",
+      "#vitru-analytics .va-kpi small{display:block;font-size:11px;color:#cfc9ea;text-transform:uppercase;letter-spacing:.8px}",
+      "#vitru-analytics .va-kpi b{display:block;font-size:26px;margin-top:4px;line-height:1.15}",
+      "#vitru-analytics .va-kpi .va-sub{display:block;margin-top:2px}",
+      "#vitru-analytics .va-delta{display:block;margin-top:6px;font-size:11px;color:#bdb6e0}",
+      "#vitru-analytics .va-delta.bom{color:#7fd1a3}",
+      "#vitru-analytics .va-delta.ruim{color:#ff8a80}",
+      "#vitru-analytics .va-ind{opacity:.75;font-style:normal}",
+      "#vitru-analytics .va-ins{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:6px}",
+      "#vitru-analytics .va-ins li{display:flex;gap:10px;align-items:flex-start;font-size:13px;line-height:1.45;padding:8px 10px;border-radius:10px;background:rgba(255,255,255,.04)}",
+      "#vitru-analytics .va-ins i{flex:none;width:8px;height:8px;border-radius:50%;margin-top:6px}",
+      "#vitru-analytics .va-fluxo{display:flex;flex-wrap:wrap;align-items:stretch;gap:8px 6px;padding:4px 2px 6px}",
+      "#vitru-analytics .va-etapa{flex:0 0 172px;display:flex;flex-direction:column;gap:4px;padding:11px 12px;border-radius:12px;cursor:pointer;text-align:left;color:#fff;background:#221d3d;border:1px solid rgba(255,255,255,.16);font:inherit}",
+      "#vitru-analytics .va-etapa:hover{border-color:#fec53e}",
+      "#vitru-analytics .va-etapa.sel{background:#3d3424;border-color:#fec53e}",
+      "#vitru-analytics .va-etapa small{font-size:11px;color:#cfc9ea}",
+      "#vitru-analytics .va-etapa strong{font-size:13px;line-height:1.3;min-height:34px;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}",
+      "#vitru-analytics .va-etapa em{font-style:normal;font-size:22px;font-weight:700;color:#fec53e}",
+      "#vitru-analytics .va-etapa .linha{display:flex;justify-content:space-between;font-size:11px;color:#cfc9ea}",
+      "#vitru-analytics .va-etapa .linha b{color:#fff;font-weight:600}",
+      "#vitru-analytics .va-seta{flex:none;align-self:center;color:#fec53e;font-size:18px}",
+      "#vitru-analytics .va-palco{position:relative;height:540px;border-radius:16px;background:rgba(255,255,255,.03);border:1px solid rgba(254,197,62,.22);overflow:hidden;perspective:1100px}",
       "#vitru-analytics .va-cena{position:absolute;inset:0;transform-style:preserve-3d;transition:transform .25s ease-out}",
       "#vitru-analytics .va-plat{position:absolute;left:50%;top:72%;width:420px;height:420px;margin:-210px 0 0 -210px;transform:rotateX(72deg);transform-style:preserve-3d}",
       "#vitru-analytics .va-r1{position:absolute;inset:0;border-radius:50%;border:2px dashed rgba(254,197,62,.55);box-shadow:0 0 40px rgba(254,197,62,.25);animation:va-gira 26s linear infinite}",
@@ -652,72 +904,114 @@
       "#vitru-analytics .va-no{position:absolute;transform:translate(-50%,-50%);min-width:140px;max-width:180px;padding:9px 13px;border-radius:14px;cursor:pointer;text-align:left;color:#fff;background:#221d3d;border:1px solid rgba(255,255,255,.18);box-shadow:0 14px 30px rgba(0,0,0,.45);font:inherit;transition:transform .2s,border-color .2s}",
       "#vitru-analytics .va-no:hover{transform:translate(-50%,-50%) translateY(-4px);border-color:#fec53e}",
       "#vitru-analytics .va-no.sel{background:#3d3424;border-color:#fec53e}",
-      "#vitru-analytics .va-no small{display:block;font-size:11px;color:#c9c3e6}",
+      "#vitru-analytics .va-no small{display:block;font-size:11px;color:#cfc9ea}",
       "#vitru-analytics .va-no strong{display:block;font-size:13px;margin-top:2px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}",
       "#vitru-analytics .va-no em{font-style:normal;font-size:21px;font-weight:700;color:#fec53e}",
-      "#vitru-analytics .va-pill{display:inline-block;margin-top:5px;font-size:11px;font-weight:700;padding:2px 8px;border-radius:999px;background:#c8302a;color:#fff}",
+      "#vitru-analytics .va-pill{display:inline-block;font-size:11px;font-weight:700;padding:2px 8px;border-radius:999px;background:#c8302a;color:#fff;align-self:flex-start}",
       "#vitru-analytics table{width:100%;border-collapse:collapse;font-size:12px}",
-      "#vitru-analytics th{color:#a9a2cf;font-weight:500;text-align:left;padding:6px 4px}",
+      "#vitru-analytics th{color:#bdb6e0;font-weight:500;text-align:left;padding:6px 4px;vertical-align:bottom}",
       "#vitru-analytics td{padding:8px 4px;border-top:1px solid rgba(255,255,255,.08)}",
-      "#vitru-analytics .num{text-align:right}",
+      "#vitru-analytics .num{text-align:right;white-space:nowrap}",
+      "#vitru-analytics a{color:#fec53e}",
       "#vitru-analytics .va-barra{height:6px;border-radius:3px;background:rgba(255,255,255,.1)}",
       "#vitru-analytics .va-barra i{display:block;height:6px;border-radius:3px}",
       "#vitru-analytics .va-det{display:flex;flex-wrap:wrap;gap:22px;align-items:center;padding:15px 20px;border-radius:16px;background:linear-gradient(120deg,rgba(254,197,62,.14),rgba(255,255,255,.04));border:1px solid rgba(254,197,62,.35)}",
-      "#vitru-analytics .va-det small{display:block;font-size:11px;color:#c9c3e6}",
+      "#vitru-analytics .va-det small{display:block;font-size:11px;color:#cfc9ea}",
       "#vitru-analytics .va-det b{font-size:19px}",
-      "#vitru-analytics .va-diag{font:12px/1.5 Consolas,monospace;color:#c9c3e6;white-space:pre-wrap;word-break:break-word}",
+      "#vitru-analytics .va-diag{font:12px/1.5 Consolas,monospace;color:#cfc9ea;white-space:pre-wrap;word-break:break-word}",
       "#vitru-analytics .va-toast{position:fixed;left:50%;bottom:24px;transform:translateX(-50%);padding:12px 18px;border-radius:12px;background:#fec53e;color:#1d1934;font-weight:600;font-size:13px;box-shadow:0 12px 30px rgba(0,0,0,.45)}",
-      "#vitru-analytics .va-carregando{display:flex;align-items:center;justify-content:center;height:100%;font-size:15px;color:#c9c3e6}",
+      "#vitru-analytics .va-carregando{display:flex;align-items:center;justify-content:center;height:100%;font-size:15px;color:#cfc9ea}",
       "#vitru-analytics .va-print-cab{display:none}",
+      "#vitru-analytics input.va-in{height:34px;padding:0 10px;border-radius:10px;border:1px solid rgba(254,197,62,.45);background:#241f42;color:#fff;font:13px Inter,Segoe UI,sans-serif}",
+      "#vitru-analytics dl{margin:0;display:grid;grid-template-columns:minmax(140px,220px) 1fr;gap:6px 16px;font-size:12px}",
+      "#vitru-analytics dt{font-weight:600}",
+      "#vitru-analytics dd{margin:0;color:#cfc9ea}",
       "@keyframes va-gira{to{transform:rotateZ(360deg)}}",
       "@keyframes va-cubo{from{transform:rotateX(-22deg) rotateY(0)}to{transform:rotateX(-22deg) rotateY(360deg)}}",
       "@media (prefers-reduced-motion:reduce){#vitru-analytics .va-r1,#vitru-analytics .va-r2,#vitru-analytics .va-cubo{animation:none}}",
-      "@media print{html.va-imprimindo body>*:not(#vitru-analytics){display:none!important}html.va-imprimindo #vitru-analytics{position:static;overflow:visible;-webkit-print-color-adjust:exact;print-color-adjust:exact}html.va-imprimindo #vitru-analytics .va-noprint{display:none!important}html.va-imprimindo #vitru-analytics .va-print-cab{display:block;font-size:12px;margin:0 0 8px;color:#fec53e}html.va-imprimindo #vitru-analytics .va-cubo,html.va-imprimindo #vitru-analytics .va-r1,html.va-imprimindo #vitru-analytics .va-r2{animation:none}@page{size:landscape;margin:8mm}}"
+      // Impressão em tema claro: fundo escuro gasta tinta e perde contraste no papel.
+      "@media print{html.va-imprimindo body>*:not(#vitru-analytics){display:none!important}html.va-imprimindo #vitru-analytics{position:static;overflow:visible;background:#fff!important;color:#1d1934!important}html.va-imprimindo #vitru-analytics *{color:#1d1934!important;box-shadow:none!important;text-shadow:none!important}html.va-imprimindo #vitru-analytics .va-card,html.va-imprimindo #vitru-analytics .va-kpi,html.va-imprimindo #vitru-analytics .va-etapa,html.va-imprimindo #vitru-analytics .va-det,html.va-imprimindo #vitru-analytics .va-ins li{background:#fff!important;border-color:#d9d5ea!important}html.va-imprimindo #vitru-analytics .va-noprint{display:none!important}html.va-imprimindo #vitru-analytics .va-print-cab{display:block;font-size:12px;margin:0 0 8px}html.va-imprimindo #vitru-analytics .va-card,html.va-imprimindo #vitru-analytics .va-det{break-inside:avoid}html.va-imprimindo #vitru-analytics .va-cubo,html.va-imprimindo #vitru-analytics .va-r1,html.va-imprimindo #vitru-analytics .va-r2{animation:none}@page{size:landscape;margin:8mm}}"
     ].join("\n");
     var st = document.createElement("style"); st.id = "va-estilos"; st.textContent = css; document.head.appendChild(st);
   }
 
-  function svgBarras(serie, largura) {
-    var W = largura || 330, H = 150, base = 166, dx = 5, dy = 4;
-    var bw = Math.max(4, Math.min(W > 400 ? 22 : 12, ((W - 40) / Math.max(1, serie.length) - 8 - dx) / 2));
-    var max = Math.max(1, Math.max.apply(null, serie.map(function (s) { return Math.max(s.ab, s.co); }))) * 1.15;
-    var passo = (W - 40) / serie.length, out = "";
+  // Barras 2D (entradas e conclusões, eixo da esquerda) + linha do estoque (eixo da direita).
+  function svgSerie(serie, largura) {
+    var W = largura || 330, H = 140, topo = 20, base = topo + H, esq = 30, dir = 34, area = W - esq - dir, out = "";
+    var maxB = Math.max(1, Math.max.apply(null, serie.map(function (s) { return Math.max(s.ab, s.co); }))) * 1.15;
+    var maxW = Math.max(1, Math.max.apply(null, serie.map(function (s) { return s.wip; }))) * 1.15;
     for (var g = 0; g <= 3; g++) {
-      var v = Math.round(max / 3 * g), y = base - v / max * H;
-      out += '<line x1="28" x2="' + W + '" y1="' + y + '" y2="' + y + '" stroke="rgba(255,255,255,.08)"/><text x="22" y="' + (y + 3) + '" fill="#8f88b8" font-size="9" text-anchor="end">' + v + "</text>";
+      var y = base - H / 3 * g;
+      out += '<line x1="' + esq + '" x2="' + (W - dir) + '" y1="' + y + '" y2="' + y + '" stroke="rgba(255,255,255,.08)"/>';
+      out += '<text x="' + (esq - 6) + '" y="' + (y + 3) + '" fill="#bdb6e0" font-size="9" text-anchor="end">' + Math.round(maxB / 3 * g) + "</text>";
+      out += '<text x="' + (W - dir + 6) + '" y="' + (y + 3) + '" fill="#e9e5fa" font-size="9">' + Math.round(maxW / 3 * g) + "</text>";
     }
+    var passo = area / serie.length, bw = Math.max(3, Math.min(20, (passo - 10) / 2)), pts = [];
     serie.forEach(function (s, i) {
-      var x0 = 34 + i * passo + (passo - (bw * 2 + 4) - dx) / 2;
-      [[s.ab, "#fec53e", "#c9952a", "#ffe19a"], [s.co, "#a99cf0", "#7a6cc6", "#d2c9ff"]].forEach(function (sr, j) {
-        var x = x0 + j * (bw + 4), h = sr[0] / max * H, y = base - h;
-        out += '<polygon points="' + (x + bw) + "," + y + " " + (x + bw + dx) + "," + (y - dy) + " " + (x + bw + dx) + "," + (base - dy) + " " + (x + bw) + "," + base + '" fill="' + sr[2] + '"/>';
-        out += '<polygon points="' + x + "," + y + " " + (x + dx) + "," + (y - dy) + " " + (x + bw + dx) + "," + (y - dy) + " " + (x + bw) + "," + y + '" fill="' + sr[3] + '"/>';
-        out += '<rect x="' + x + '" y="' + y + '" width="' + bw + '" height="' + h + '" fill="' + sr[1] + '"><title>' + (j ? "Concluídas" : "Abertas") + ": " + sr[0] + "</title></rect>";
+      var cx = esq + i * passo + passo / 2;
+      [[s.ab, "#fec53e", "Entradas"], [s.co, "#a99cf0", "Concluídas"]].forEach(function (sr, j) {
+        var h = sr[0] / maxB * H, x = cx - bw - 1 + j * (bw + 2);
+        out += '<rect x="' + x.toFixed(1) + '" y="' + (base - h).toFixed(1) + '" width="' + bw.toFixed(1) + '" height="' + h.toFixed(1) + '" rx="2" fill="' + sr[1] + '"><title>' + s.rot + " · " + sr[2] + ": " + sr[0] + "</title></rect>";
       });
-      var pula = Math.ceil(serie.length / (W > 400 ? 16 : 7));
-      if (i % pula === 0) out += '<text x="' + (x0 + bw + 2) + '" y="184" fill="#a9a2cf" font-size="9" text-anchor="middle">' + esc(s.rot) + "</text>";
+      pts.push([cx, base - s.wip / maxW * H, s]);
+      var pula = Math.ceil(serie.length / (W > 400 ? 14 : 7));
+      if (i % pula === 0) out += '<text x="' + cx + '" y="' + (base + 14) + '" fill="#bdb6e0" font-size="9" text-anchor="middle">' + esc(s.rot) + "</text>";
     });
-    return '<svg viewBox="0 0 ' + (W + 4) + ' 190" style="width:100%;height:auto" role="img" aria-label="Abertas e concluídas por período">' + out + "</svg>";
-  }
-
-  function gauge(g) {
-    var C = 2 * Math.PI * 34, pct = g.v == null ? 0 : g.v;
-    return '<div style="display:flex;flex-direction:column;align-items:center;gap:6px"><svg viewBox="0 0 90 90" width="84" height="84" style="filter:drop-shadow(0 6px 10px rgba(0,0,0,.45))" role="img" aria-label="' + esc(g.rot) + '"><circle cx="45" cy="45" r="34" fill="none" stroke="rgba(255,255,255,.1)" stroke-width="9"/><circle cx="45" cy="45" r="34" fill="none" stroke="' + g.cor + '" stroke-width="9" stroke-linecap="round" stroke-dasharray="' + pct * C + " " + C + '" transform="rotate(-90 45 45)"/><text x="45" y="50" text-anchor="middle" fill="#fff" font-size="16" font-weight="700">' + (g.v == null ? "–" : Math.round(pct * 100) + "%") + '</text></svg><span style="font-size:12px;color:#c9c3e6;text-align:center">' + esc(g.rot) + "</span></div>";
+    out += '<polyline points="' + pts.map(function (p) { return p[0].toFixed(1) + "," + p[1].toFixed(1); }).join(" ") + '" fill="none" stroke="#e9e5fa" stroke-width="1.6" stroke-dasharray="4 3"/>';
+    pts.forEach(function (p) { out += '<circle cx="' + p[0].toFixed(1) + '" cy="' + p[1].toFixed(1) + '" r="2.6" fill="#e9e5fa"><title>' + p[2].rot + " · Em andamento no fim: " + p[2].wip + "</title></circle>"; });
+    return '<svg viewBox="0 0 ' + W + " " + (base + 20) + '" style="width:100%;height:auto" role="img" aria-label="Entradas, conclusões e estoque por período">' + out + "</svg>" +
+      '<div class="va-sub" style="display:flex;flex-wrap:wrap;gap:14px"><span><span style="color:#fec53e">■</span> Entradas</span><span><span style="color:#a99cf0">■</span> Concluídas</span><span>- - Em andamento no fim do intervalo (eixo da direita)</span></div>';
   }
 
   function cena(etapas) {
-    var lista = etapas.slice(0, 8), k = lista.length, nos = "", linhas = "";
-    lista.forEach(function (e, i) {
+    var lst = etapas.slice(0, 8), k = lst.length, nos = "", linhas = "";
+    lst.forEach(function (e, i) {
       var ang = Math.PI + (k > 1 ? i / (k - 1) : 0.5) * Math.PI;
       var x = 50 + Math.cos(ang) * 38, y = 56 + Math.sin(ang) * 34 + ((i === 0 || i === k - 1) && k > 2 ? 16 : 0);
       var sel = S.etapaSel === e.nome;
       linhas += '<line x1="50" y1="56" x2="' + x.toFixed(1) + '" y2="' + y.toFixed(1) + '" stroke="' + (sel ? "#fec53e" : "rgba(254,197,62,.35)") + '" stroke-width="0.25" stroke-dasharray="1 0.8"/>';
-      nos += '<button class="va-no' + (sel ? " sel" : "") + '" data-etapa="' + esc(e.nome) + '" aria-pressed="' + sel + '" style="left:' + x.toFixed(1) + "%;top:" + y.toFixed(1) + '%"><small>Etapa ' + (i + 1) + '</small><strong title="' + esc(e.nome) + '">' + esc(e.nome) + '</strong><span><em>' + fmtInt(e.andamento) + '</em> <span style="font-size:11px;color:#c9c3e6">em andamento</span></span>' + (e.atraso ? '<br><span class="va-pill">' + fmtInt(e.atraso) + " em atraso</span>" : "") + "</button>";
+      nos += '<button class="va-no' + (sel ? " sel" : "") + '" data-etapa="' + esc(e.nome) + '" aria-pressed="' + sel + '" style="left:' + x.toFixed(1) + "%;top:" + y.toFixed(1) + '%"><small>Etapa ' + (i + 1) + '</small><strong title="' + esc(e.nome) + '">' + esc(e.nome) + '</strong><span><em>' + fmtInt(e.abertas) + '</em> <span style="font-size:11px;color:#cfc9ea">em andamento</span></span>' + (e.vencidas ? '<br><span class="va-pill">' + fmtInt(e.vencidas) + " vencidas</span>" : "") + "</button>";
     });
     var faces = ["rotateY(0deg)", "rotateY(90deg)", "rotateY(180deg)", "rotateY(-90deg)", "rotateX(90deg)", "rotateX(-90deg)"].map(function (t) {
       return '<div class="va-face" style="transform:' + t + ' translateZ(65px)"><img src="' + CFG.asterisco + '" alt=""></div>';
     }).join("");
     return '<div class="va-cena"><svg viewBox="0 0 100 100" preserveAspectRatio="none" style="position:absolute;inset:0;width:100%;height:100%" aria-hidden="true">' + linhas + '</svg><div class="va-plat" aria-hidden="true"><div class="va-r1"></div><div class="va-r2"></div><div class="va-r3"></div></div><div class="va-cubo" aria-hidden="true">' + faces + "</div>" + nos + "</div>";
+  }
+
+  // Valor com marca de "indicativo" quando a amostra é pequena.
+  function ind(txt, n) { return pequena(n) && n > 0 ? '<span title="Amostra pequena (' + n + ' casos): indicativo">' + txt + '<sup class="va-ind">*</sup></span>' : txt; }
+
+  function fluxo2d(etapas) {
+    if (!etapas.length) return '<div class="va-sub">Nenhuma etapa com movimento no período.</div>';
+    var maxPart = Math.max.apply(null, etapas.map(function (e) { return e.part; })) || 1;
+    return '<div class="va-fluxo" role="list">' + etapas.map(function (e, i) {
+      var sel = S.etapaSel === e.nome;
+      return '<button role="listitem" class="va-etapa' + (sel ? " sel" : "") + '" data-etapa="' + esc(e.nome) + '" aria-pressed="' + sel + '" title="' + esc(e.nome) + '">' +
+        "<small>Etapa " + (i + 1) + "</small><strong>" + esc(e.nome) + "</strong>" +
+        '<span><em>' + fmtInt(e.abertas) + '</em> <span style="font-size:11px;color:#cfc9ea">paradas agora</span></span>' +
+        (e.vencidas ? '<span class="va-pill">' + fmtInt(e.vencidas) + " vencidas</span>" : '<span style="height:19px"></span>') +
+        '<span class="linha"><span>Mediana</span><b>' + ind(fmtDur(e.med), e.concluidas) + "</b></span>" +
+        '<span class="linha"><span>No prazo</span><b>' + ind(fmtPct(e.pctPrazo), e.nPrazo) + "</b></span>" +
+        '<span class="linha"><span>Retorno</span><b>' + ind(fmtPct(e.pctRetorno), e.passagens) + "</b></span>" +
+        '<span class="linha" style="margin-top:4px"><span>% do tempo</span><b>' + fmtPct(e.part) + "</b></span>" +
+        '<span class="va-barra"><i style="width:' + Math.max(2, e.part / maxPart * 100) + '%;background:#fec53e"></i></span></button>';
+    }).join('<span class="va-seta" aria-hidden="true">›</span>') + "</div>";
+  }
+
+  function tile(chave, valor, sub, extra, cor) {
+    var d = DEF[chave];
+    return '<div class="va-kpi" title="' + esc(d[1] + " " + d[2]) + '"><small>' + esc(d[0]) + '</small><b style="color:' + (cor || "#fff") + '">' + valor + '</b><span class="va-sub">' + sub + "</span>" + (extra || "") + "</div>";
+  }
+  // Variação contra o período anterior. sobeBom: true/false/null (neutro). pp: diferença em pontos percentuais.
+  function delta(v, vAnt, n, nAnt, sobeBom, pp) {
+    var sem = '<span class="va-delta">sem base de comparação</span>';
+    if (v == null || vAnt == null || pequena(n) || pequena(nAnt)) return sem;
+    var d = pp ? v - vAnt : (vAnt ? (v - vAnt) / vAnt : null);
+    if (d == null) return sem;
+    var r = Math.round(Math.abs(d) * 100);
+    if (r === 0) return '<span class="va-delta">estável vs. período anterior</span>';
+    var cls = sobeBom == null ? "" : ((d > 0) === sobeBom ? " bom" : " ruim");
+    return '<span class="va-delta' + cls + '">' + (d > 0 ? "▲ +" : "▼ −") + r + (pp ? " p.p." : "%") + " vs. período anterior</span>";
   }
 
   function desenhar() {
@@ -730,61 +1024,177 @@
       '<label class="va-sub va-noprint" style="display:flex;flex-direction:column;gap:4px;text-transform:uppercase;letter-spacing:.8px;font-size:11px">Processo<select data-acao="processo">' + opcoes + "</select></label>" +
       '<form class="va-noprint" data-acao="codigo" style="display:flex;flex-direction:column;gap:4px;align-self:flex-end"><label for="va-codigo" class="va-sub" style="text-transform:uppercase;letter-spacing:.8px;font-size:11px">Código</label><div style="display:flex;gap:6px"><input id="va-codigo" name="codigo" inputmode="numeric" pattern="[0-9]*" placeholder="Ex.: 106" style="width:90px;height:40px;padding:0 10px;border-radius:10px;border:1px solid rgba(254,197,62,.45);background:#241f42;color:#fff;font:600 13px Inter,Segoe UI,sans-serif"><button class="va-btn" type="submit">Abrir</button></div></form>' +
       '<div class="va-noprint" style="display:flex;gap:8px;align-self:flex-end"><button class="va-btn out" data-acao="excel">Dados em Excel</button><button class="va-btn pri" data-acao="pdf">Gráficos em PDF</button><button class="va-btn" data-acao="fechar" aria-label="Fechar painel">✕</button></div></div>';
-    var status = '<div class="va-print-cab"></div><div class="va-status"><span class="va-tag">Teste · v' + CFG.versao + "</span>" +
-      (S.consultadoEm ? "<span>Dados consultados em " + fmtDataHora(S.consultadoEm) + "</span><span>" + fmtInt(S.sol.length) + " solicitações</span><span>Fonte: " + esc(S.fonte) + "</span>" : "") +
-      '<button class="va-btn va-noprint" data-acao="recarregar" style="height:30px;font-size:12px">Atualizar</button></div>';
+    var status = '<div class="va-print-cab"></div><div class="va-status"><span class="va-tag">Teste · v' + CFG.versao + (ehAdmin() ? " · admin" : "") + "</span>" +
+      (S.consultadoEm ? "<span>Dados consultados em " + fmtDataHora(S.consultadoEm) + "</span><span>" + fmtInt(S.sol.length) + " solicitações abertas desde " + fmtData(S.janelaDe) + "</span>" + (ehAdmin() ? "<span>Fonte: " + esc(S.fonte) + "</span>" : "") : "") +
+      '<button class="va-btn va-noprint mini" data-acao="recarregar">Atualizar</button></div>';
     var barraFiltros = filtrosHtml(chips);
     var alertas = (S.erro ? '<div class="va-alerta" role="alert">Erro: ' + esc(S.erro) + "</div>" : "") + (S.aviso ? '<div class="va-alerta" style="background:rgba(254,197,62,.12);border-color:#fec53e;color:#ffe6a8">' + esc(S.aviso) + "</div>" : "");
 
     if (S.carregando || !S.sol.length) {
-      raiz.innerHTML = '<div class="va-wrap">' + cab + status + barraFiltros + alertas + '<div class="va-palco"><div class="va-carregando">' + (S.carregando ? "Buscando as solicitações de " + esc(proc.nome) + "…" : "Nenhuma solicitação encontrada para " + esc(proc.nome) + " no período.") + "</div></div>" + diagHtml() + "</div>" + toastHtml();
+      raiz.innerHTML = '<div class="va-wrap">' + cab + status + barraFiltros + alertas + '<div class="va-palco" style="height:300px"><div class="va-carregando">' + (S.carregando ? "Buscando as solicitações de " + esc(proc.nome) + "…" : "Nenhuma solicitação encontrada para " + esc(proc.nome) + " no período.") + "</div></div>" + adminHtml() + "</div>" + toastHtml();
       return;
     }
 
-    var c = calcular();
-    if (!S.etapaSel && c.etapas.length) S.etapaSel = (c.etapas.slice().sort(function (a, b) { return b.atraso - a.atraso; })[0]).nome;
-    var et = c.etapas.find(function (e) { return e.nome === S.etapaSel; }) || c.etapas[0] || { nome: "—" };
-    var resp = {};
-    S.sol.forEach(function (s) { s.tarefas.forEach(function (t) { if (t.aberta && t.etapa === et.nome && t.executor) resp[t.executor] = (resp[t.executor] || 0) + 1; }); });
-    var respTop = Object.keys(resp).sort(function (a, b) { return resp[b] - resp[a]; })[0];
+    var c = calcular(), a = c.atual, p = c.ant || {};
+    var vazio = !c.etapas.length;
+    if (!vazio && (!S.etapaSel || !c.etapas.some(function (e) { return e.nome === S.etapaSel; }))) S.etapaSel = c.etapas.slice().sort(function (x, y) { return y.part - x.part; })[0].nome;
+    var et = c.etapas.find(function (e) { return e.nome === S.etapaSel; }) || { nome: "—" };
 
-    var kpis = '<div class="va-kpis">' +
-      kpi("Em andamento", fmtInt(c.kpis.andamento), "solicitações abertas", "#fff") +
-      kpi("Concluídas", fmtInt(c.kpis.concluidas), "no período", "#a99cf0") +
-      kpi("Em atraso", fmtInt(c.kpis.atraso), "tarefas vencidas abertas", "#ff8a80") +
-      kpi("Ciclo médio", fmt1(c.kpis.ciclo) + " d", "da abertura ao fim", "#fec53e") + "</div>";
-    var barras = '<section class="va-card"><h2>Abertas x concluídas</h2>' + svgBarras(c.serie) + '<div class="va-sub" style="display:flex;gap:14px"><span>■ <span style="color:#fec53e">Abertas</span></span><span>■ <span style="color:#a99cf0">Concluídas</span></span></div></section>';
+    // Insights
+    var cores = { alerta: "#ff8a80", ok: "#7fd1a3", info: "#a99cf0" };
+    var insightsHtml = c.insights.length ? '<section class="va-card" style="margin-bottom:16px"><h2>Insights</h2><div class="va-sub" style="margin-bottom:8px">Gerados por regras sobre os números abaixo; só aparecem com amostra suficiente.</div><ul class="va-ins">' +
+      c.insights.map(function (i) { return '<li><i style="background:' + cores[i[0]] + '"></i><span>' + esc(i[1]) + "</span></li>"; }).join("") + "</ul></section>" : "";
+
+    // Fluxo do período
+    var desc = (temFiltros() ? textoFiltros() + " · " : "") + rotuloPeriodo();
+    var subPrazo = c.sla ? "SLA de " + fmtNum(c.sla) + " dias · " + a.baseSla + " concluídas" : "prazo das tarefas · " + a.baseSla + " tarefas";
+    var tilesFluxo = '<div class="va-tiles">' +
+      tile("entradas", fmtInt(a.entradas), "abertas no período", delta(a.entradas, p.entradas, Math.max(a.entradas, CFG.minAmostra), Math.max(p.entradas || 0, CFG.minAmostra), null, false), "#fec53e") +
+      tile("concluidas", fmtInt(a.concluidas), "finalizadas no período", delta(a.concluidas, p.concluidas, Math.max(a.concluidas, CFG.minAmostra), Math.max(p.concluidas || 0, CFG.minAmostra), true, false), "#a99cf0") +
+      tile("canceladas", fmtInt(a.canceladas), "no período", "", "#cfc9ea") +
+      tile("lead", ind(fmtDur(a.ltMed), a.nLt), "mediana · P85 " + fmtDur(a.ltP85) + " · " + a.nLt + " casos", delta(a.ltMed, p.ltMed, a.nLt, p.nLt || 0, false, false)) +
+      tile("prazo", ind(fmtPct(a.noPrazo), a.baseSla), subPrazo, delta(a.noPrazo, p.noPrazo, a.baseSla, p.baseSla || 0, true, true)) +
+      tile("retrabalho", ind(fmtPct(a.retrabalho), a.concluidas), "das concluídas", delta(a.retrabalho, p.retrabalho, a.concluidas, p.concluidas || 0, false, true)) +
+      "</div>";
+    var secFluxo = '<section class="va-card"><div class="va-sec">Fluxo do período · ' + esc(desc) + "</div>" + tilesFluxo +
+      '<div style="margin-top:14px">' + svgSerie(c.serie, 1000) + "</div></section>";
+
+    // Estoque agora
+    var e = c.estoque;
+    var tilesEstoque = '<div class="va-kpis">' +
+      tile("andamento", fmtInt(e.andamento), "solicitações ativas") +
+      tile("vencidas", fmtInt(e.vencidas), "ativas com tarefa vencida", "", e.vencidas ? "#ff8a80" : "#fff") +
+      tile("idade", fmtDur(e.idadeMed), "mediana · mais antiga " + fmtDur(e.idadeMax)) + "</div>";
     var maxF = Math.max(1, Math.max.apply(null, c.faixas.map(function (f) { return f.q; })));
-    var idade = '<section class="va-card"><h2>Há quanto tempo estão abertas</h2>' + c.faixas.map(function (f, i) {
-      return '<div style="display:flex;align-items:center;gap:8px;margin:7px 0;font-size:12px"><span style="width:86px;color:#c9c3e6">' + f.rot + '</span><div class="va-barra" style="flex:1"><i style="width:' + (f.q / maxF * 100) + "%;background:" + ["#7fd1a3", "#fec53e", "#ff9f6b", "#ff6b5e"][i] + '"></i></div><b style="width:34px;text-align:right">' + fmtInt(f.q) + "</b></div>";
-    }).join("") + "</section>";
+    var idade = '<div style="margin-top:12px"><div class="va-sub" style="margin-bottom:4px">Idade do estoque</div>' + c.faixas.map(function (f, i) {
+      return '<div style="display:flex;align-items:center;gap:8px;margin:6px 0;font-size:12px"><span style="width:86px;color:#cfc9ea">' + f.rot + '</span><div class="va-barra" style="flex:1"><i style="width:' + (f.q / maxF * 100) + "%;background:" + ["#7fd1a3", "#fec53e", "#ff9f6b", "#ff6b5e"][i] + '"></i></div><b style="width:34px;text-align:right">' + fmtInt(f.q) + "</b></div>";
+    }).join("") + "</div>";
+    var antigas = e.maisAntigas.length ? '<div style="margin-top:12px"><div class="va-sub" style="margin-bottom:4px">Mais antigas em andamento</div><table><tbody>' + e.maisAntigas.map(function (s) {
+      return "<tr><td>" + linkSol(s) + '</td><td style="color:#cfc9ea">' + esc(s.etapaAtual) + '</td><td class="num">' + fmtDur(dias(s.inicio, new Date())) + "</td></tr>";
+    }).join("") + "</tbody></table></div>" : "";
+    var secEstoque = '<section class="va-card"><div class="va-sec">Estoque agora</div>' + tilesEstoque + idade + antigas + "</section>";
 
-    var palco = '<div class="va-palco" data-palco="1"><div style="position:absolute;top:14px;left:18px;right:18px;display:flex;justify-content:space-between;z-index:3"><div><div class="va-sub" style="text-transform:uppercase;letter-spacing:1px;font-size:11px">Etapas do fluxo</div><div style="font-size:19px;font-weight:700">' + esc(proc.nome) + '</div></div></div>' + cena(c.etapas) + '<div class="va-sub va-noprint" style="position:absolute;bottom:12px;left:18px;z-index:3;font-size:11px;color:#8f88b8">Passe o mouse para girar a cena · clique numa etapa para ver o detalhe' + (c.etapas.length > 8 ? " · mostrando 8 de " + c.etapas.length + " etapas (todas na tabela)" : "") + "</div></div>";
-    var det = '<div class="va-det"><div style="margin-right:auto"><small style="text-transform:uppercase;letter-spacing:.8px">Etapa selecionada</small><b>' + esc(et.nome) + "</b></div>" +
-      "<div><small>Em andamento</small><b>" + fmtInt(et.andamento) + "</b></div><div><small>Tempo médio</small><b>" + fmt1(et.tempo) + " d</b></div><div><small>Em atraso</small><b style=\"color:#ff8a80\">" + fmtInt(et.atraso) + "</b></div><div><small>No prazo</small><b>" + (et.pctPrazo == null ? "–" : Math.round(et.pctPrazo * 100) + "%") + "</b></div><div><small>Mais tarefas abertas com</small><b style=\"font-size:14px\">" + esc(respTop || "—") + "</b></div></div>";
+    // Fluxo das etapas
+    var visao = '<div role="group" aria-label="Visualização" class="va-noprint" style="display:flex;gap:6px"><button class="va-btn mini' + (S.modo === "2d" ? " on" : "") + '" data-modo="2d">Fluxo</button><button class="va-btn mini' + (S.modo === "3d" ? " on" : "") + '" data-modo="3d">3D</button></div>';
+    var cabFluxo = '<div style="display:flex;justify-content:space-between;align-items:flex-start;gap:10px;margin-bottom:10px"><div><div class="va-sec" style="margin:0">Etapas do fluxo</div><div style="font-size:17px;font-weight:700">' + esc(proc.nome) + '</div><div class="va-sub">Ordem típica das etapas · clique numa etapa para ver o detalhe · <sup class="va-ind">*</sup> amostra pequena</div></div>' + visao + "</div>";
+    var palco = S.modo === "3d"
+      ? '<section class="va-card">' + cabFluxo + '<div class="va-palco" data-palco="1">' + cena(c.etapas) + '<div class="va-sub va-noprint" style="position:absolute;bottom:12px;left:18px;z-index:3;font-size:11px;color:#8f88b8">Passe o mouse para girar a cena' + (c.etapas.length > 8 ? " · mostrando 8 de " + c.etapas.length + " etapas (todas no modo Fluxo)" : "") + "</div></div></section>"
+      : '<section class="va-card">' + cabFluxo + fluxo2d(c.etapas) + "</section>";
+    var det = vazio ? "" : '<div class="va-det"><div style="margin-right:auto"><small style="text-transform:uppercase;letter-spacing:.8px">Etapa selecionada</small><b>' + esc(et.nome) + '</b><div class="va-noprint" style="margin-top:6px"><button class="va-btn mini" data-acao="ver-etapa">Ver solicitações paradas aqui</button></div></div>' +
+      "<div><small>Paradas agora</small><b>" + fmtInt(et.abertas) + "</b></div>" +
+      "<div><small>Idade mediana das paradas</small><b>" + fmtDur(et.idadeMed) + "</b></div>" +
+      '<div><small>Vencidas</small><b style="color:#ff8a80">' + fmtInt(et.vencidas) + "</b></div>" +
+      '<div title="' + esc(DEF.etapaTempo[2]) + '"><small>Tempo mediano · P85</small><b>' + ind(fmtDur(et.med), et.concluidas) + " · " + fmtDur(et.p85) + "</b></div>" +
+      "<div><small>No prazo</small><b>" + ind(fmtPct(et.pctPrazo), et.nPrazo) + "</b></div>" +
+      "<div><small>Mais tarefas paradas com</small><b style=\"font-size:14px\">" + esc(et.respTop || "—") + "</b></div></div>";
 
-    var gauges = '<section class="va-card"><h2>Indicadores do período</h2><div style="display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px">' + c.gauges.map(gauge).join("") + "</div></section>";
-    var rank = c.etapas.slice().sort(function (a, b) { return b.pctAtraso - a.pctAtraso || b.andamento - a.andamento; });
-    var gargalos = '<section class="va-card"><h2>Gargalos por etapa</h2><div class="va-sub" style="margin-bottom:8px">Ordenado pelo % em atraso das abertas</div><table><thead><tr><th>Etapa</th><th class="num">Andam.</th><th class="num">Tempo</th><th style="width:90px">Atraso</th></tr></thead><tbody>' + rank.map(function (e) {
-      var p = Math.round(e.pctAtraso * 100), cor = e.pctAtraso > 0.15 ? "#ff6b5e" : e.pctAtraso > 0 ? "#fec53e" : "#7fd1a3";
-      return '<tr><td>' + esc(e.nome) + '</td><td class="num">' + fmtInt(e.andamento) + '</td><td class="num">' + fmt1(e.tempo) + ' d</td><td><div style="display:flex;align-items:center;gap:6px"><div class="va-barra" style="flex:1"><i style="width:' + Math.max(4, Math.min(100, p / 0.3)) + "%;background:" + cor + '"></i></div><span style="width:30px;text-align:right">' + p + "%</span></div></td></tr>";
-    }).join("") + "</tbody></table></section>";
-    var analistas = '<section class="va-card"><h2>Carga por analista</h2><div class="va-sub" style="margin-bottom:8px">Na versão final, visível só para o grupo "- Equipe"</div>' + (c.analistas.length ? '<table><thead><tr><th>Analista</th><th class="num">Concl.</th><th class="num">Abertas</th><th class="num">Tempo</th><th class="num">No prazo</th></tr></thead><tbody>' + c.analistas.slice(0, 12).map(function (a) {
-      return "<tr><td>" + esc(a.nome) + '</td><td class="num">' + fmtInt(a.concluidas) + '</td><td class="num">' + fmtInt(a.comVoce) + '</td><td class="num">' + fmt1(a.tempo) + ' d</td><td class="num">' + (a.pctPrazo == null ? "–" : Math.round(a.pctPrazo * 100) + "%") + "</td></tr>";
-    }).join("") + "</tbody></table>" : '<div class="va-sub">A API não devolveu o executor das tarefas. Confira o quadro Diagnóstico.</div>') + "</section>";
+    // Gargalos
+    var rank = c.etapas.slice().sort(function (x, y) { return y.part - x.part; });
+    var gargalos = '<section class="va-card"><h2>Gargalos por etapa</h2><div class="va-sub" style="margin-bottom:8px" title="' + esc(DEF.etapaPart[2]) + '">Ordenado pela participação no tempo total (concluídas no período + tarefas paradas)</div><table><thead><tr><th>Etapa</th><th class="num">Paradas</th><th class="num">Mediana</th><th class="num">Retorno</th><th style="width:90px">% do tempo</th></tr></thead><tbody>' + rank.map(function (x) {
+      var cor = x.part >= 0.35 ? "#ff6b5e" : x.part >= 0.2 ? "#fec53e" : "#7fd1a3";
+      return "<tr><td>" + esc(x.nome) + '</td><td class="num">' + fmtInt(x.abertas) + (x.vencidas ? ' <span style="color:#ff8a80">(' + x.vencidas + ")</span>" : "") + '</td><td class="num">' + ind(fmtDur(x.med), x.concluidas) + '</td><td class="num">' + ind(fmtPct(x.pctRetorno), x.passagens) + '</td><td><div style="display:flex;align-items:center;gap:6px"><div class="va-barra" style="flex:1"><i style="width:' + Math.max(3, x.part * 100) + "%;background:" + cor + '"></i></div><span style="width:30px;text-align:right">' + fmtPct(x.part) + "</span></div></td></tr>";
+    }).join("") + '</tbody></table><div class="va-sub" style="margin-top:6px">Entre parênteses: tarefas vencidas.</div></section>';
 
-    raiz.innerHTML = '<div class="va-wrap">' + cab + status + barraFiltros + alertas + resultadoHtml(c) + '<div class="va-grade"><div class="va-col">' + kpis + barras + idade + '</div><div class="va-centro">' + palco + det + '</div><div class="va-col">' + gauges + gargalos + analistas + "</div></div>" + assuntosHtml() + diagHtml() + "</div>" + toastHtml();
+    // Resultados do fluxo
+    var maxR = c.resultados.length ? c.resultados[0].q : 1;
+    var resultados = '<section class="va-card"><h2>Resultado das concluídas</h2><div class="va-sub" style="margin-bottom:8px">' + fmtInt(a.concluidas) + " concluídas no período</div>" + (c.resultados.length ? c.resultados.slice(0, 8).map(function (r) {
+      return '<div style="display:grid;grid-template-columns:minmax(0,1.4fr) 1fr 36px 40px;gap:8px;align-items:center;margin:6px 0;font-size:12px"><span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="' + esc(r.valor) + '">' + esc(r.valor) + '</span><div class="va-barra"><i style="width:' + (r.q / maxR * 100) + '%;background:#a99cf0"></i></div><b class="num">' + fmtInt(r.q) + '</b><span class="num" style="color:#cfc9ea">' + fmtPct(r.pct) + "</span></div>";
+    }).join("") : '<div class="va-sub">Nenhuma conclusão no período.</div>') + "</section>";
+
+    // Carga por analista
+    var analistas = '<section class="va-card"><h2>Carga por analista</h2><div class="va-sub" style="margin-bottom:8px">Tarefas concluídas no período e paradas agora. Volume não mede desempenho: compare com o tipo de demanda. Na versão final, visível só para o grupo "' + esc(CFG.grupoRestrito + proc.nome) + '".</div>' + (c.analistas.length ? '<table><thead><tr><th>Analista</th><th class="num">Concl.</th><th class="num">Paradas</th><th class="num">Mediana</th><th class="num">No prazo</th></tr></thead><tbody>' + c.analistas.slice(0, 12).map(function (x) {
+      return "<tr><td>" + esc(x.nome) + '</td><td class="num">' + fmtInt(x.concluidas) + '</td><td class="num">' + fmtInt(x.abertas) + '</td><td class="num">' + ind(fmtDur(x.med), x.concluidas) + '</td><td class="num">' + ind(fmtPct(x.pctPrazo), x.nPrazo) + "</td></tr>";
+    }).join("") + "</tbody></table>" : '<div class="va-sub">Nenhuma tarefa de analista no período.</div>') +
+      (c.tecnicas.n ? '<div class="va-sub" style="margin-top:8px">Fora do ranking: ' + c.tecnicas.n + " tarefas de contas técnicas (" + esc(Object.keys(c.tecnicas.contas).join(", ")) + ").</div>" : "") + "</section>";
+
+    raiz.innerHTML = '<div class="va-wrap">' + cab + status + barraFiltros + alertas + insightsHtml + secFluxo +
+      '<div class="va-grade"><div class="va-col">' + secEstoque + '</div><div class="va-centro">' + palco + det + '</div><div class="va-col">' + gargalos + resultados + analistas + "</div></div>" +
+      assuntosHtml(c) + tabelaHtml() + definicoesHtml() + adminHtml() + "</div>" + toastHtml();
   }
-  // Recarrega só se o novo período começa antes do que já foi buscado.
+
+  function linkSol(s) {
+    var txt = "#" + esc(s.id);
+    return s.link ? '<a href="' + esc(s.link) + '" target="_blank" rel="noopener">' + txt + "</a>" : txt;
+  }
+
+  function assuntosHtml(c) {
+    var flow = lista()[S.proc].flowId, cs = camposDoProcesso(flow);
+    var nums = c.numericos.length ? '<div style="margin-top:14px"><div class="va-sub" style="margin-bottom:6px">Campos numéricos (entradas no período)</div><table><thead><tr><th>Campo</th><th class="num">Preenchidos</th><th class="num">Soma</th><th class="num">Média</th><th class="num">Mediana</th></tr></thead><tbody>' + c.numericos.map(function (n) {
+      return "<tr><td>" + esc(n.rotulo) + '</td><td class="num">' + fmtInt(n.n) + '</td><td class="num">' + fmtNum(n.soma) + '</td><td class="num">' + fmtNum(n.media) + '</td><td class="num">' + fmtNum(n.med) + "</td></tr>";
+    }).join("") + "</tbody></table></div>" : "";
+    if (!cs.length) return '<section class="va-card" style="margin-top:16px"><h2>Do que tratam as solicitações</h2><div class="va-sub">Nenhum campo de categoria configurado para este processo' + (ehAdmin() ? " (configure no fim da página)." : ". Peça à Automação de Processos para configurar.") + "</div>" + nums + "</section>";
+    if (!S.campoAba || !cs.some(function (x) { return x.campo === S.campoAba; })) S.campoAba = cs[0].campo;
+    var abas = cs.map(function (x) { return '<button class="va-btn mini' + (x.campo === S.campoAba ? " on" : "") + '" data-campo-aba="' + esc(x.campo) + '">' + esc(x.rotulo) + "</button>"; }).join("");
+    var d = distribuicao(S.campoAba), max = d.length ? d[0].q : 1, top = d.slice(0, 10);
+    var grid = "display:grid;grid-template-columns:minmax(140px,2fr) 3fr 60px 60px 90px 80px;gap:10px;align-items:center";
+    var linhas = top.map(function (x) {
+      var sel = S.filtros[S.campoAba] === x.valor;
+      return '<button data-valor="' + esc(x.valor) + '" aria-pressed="' + !!sel + '" style="' + grid + ";width:100%;padding:7px 8px;border-radius:10px;border:1px solid " + (sel ? "#fec53e" : "transparent") + ";background:" + (sel ? "rgba(254,197,62,.12)" : "transparent") + ';color:#f4f2fb;font:13px Inter,Segoe UI,sans-serif;text-align:left;cursor:pointer"><span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="' + esc(x.valor) + '">' + esc(x.valor) + '</span><span class="va-barra"><i style="width:' + (x.q / max * 100) + '%;background:#fec53e"></i></span><b class="num">' + fmtInt(x.q) + '</b><span class="num" style="color:#cfc9ea">' + fmtPct(x.pct) + '</span><span class="num" style="color:#cfc9ea">' + ind(fmtDur(x.lead), x.nLead) + '</span><span class="num" style="color:' + (x.pctAtraso ? "#ff8a80" : "#cfc9ea") + '">' + fmtPct(x.pctAtraso) + "</span></button>";
+    }).join("");
+    var resto = d.length > 10 ? '<div class="va-sub" style="margin-top:6px">+ ' + (d.length - 10) + " outros valores (todos no Excel)</div>" : "";
+    return '<section class="va-card" style="margin-top:16px"><div style="display:flex;flex-wrap:wrap;justify-content:space-between;gap:10px;align-items:baseline"><div><h2>Do que tratam as solicitações</h2><div class="va-sub">Entradas no período (' + esc(rotuloPeriodo()) + ') · clique num valor para filtrar o painel inteiro</div></div><div role="group" aria-label="Campo analisado" style="display:flex;flex-wrap:wrap;gap:6px">' + abas + "</div></div>" +
+      '<div style="' + grid + ';padding:10px 8px 4px;font-size:11px;color:#bdb6e0"><span>Valor</span><span></span><span class="num">Qtd.</span><span class="num">%</span><span class="num">Lead time med.</span><span class="num">Com vencida</span></div>' +
+      (linhas || '<div class="va-sub" style="padding:8px">Nenhuma entrada no período.</div>') + resto + nums + "</section>";
+  }
+
+  // Tabela de solicitações: entradas do período + todas em andamento.
+  function tabelaHtml() {
+    var rows = linhasTabela(), q = S.busca.toLowerCase();
+    if (S.tabEtapa) rows = rows.filter(function (r) { return r.s.ativo && r.etapa === S.tabEtapa; });
+    if (q) rows = rows.filter(function (r) { return [r.id, r.etapa, r.resp, r.situacao].join(" ").toLowerCase().indexOf(q) > -1; });
+    var ord = {
+      idade: function (x, y) { return (y.tempo || 0) - (x.tempo || 0); },
+      etapa: function (x, y) { return (y.tempoEtapa || 0) - (x.tempoEtapa || 0); },
+      abertura: function (x, y) { return (y.inicio || 0) - (x.inicio || 0); }
+    };
+    rows.sort(ord[S.ordem] || ord.idade);
+    var porPag = CFG.porPaginaTabela, paginas = Math.max(1, Math.ceil(rows.length / porPag));
+    if (S.pag >= paginas) S.pag = paginas - 1;
+    var pag = rows.slice(S.pag * porPag, (S.pag + 1) * porPag);
+    var opc = [["idade", "Mais tempo (lead time ou idade)"], ["etapa", "Mais tempo na etapa atual"], ["abertura", "Abertura mais recente"]].map(function (o) { return '<option value="' + o[0] + '"' + (S.ordem === o[0] ? " selected" : "") + ">" + o[1] + "</option>"; }).join("");
+    var ctrl = '<div class="va-noprint" style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:8px 0">' +
+      '<form data-acao="busca" style="display:flex;gap:6px"><input class="va-in" name="q" value="' + esc(S.busca) + '" placeholder="Nº, etapa ou responsável" aria-label="Buscar solicitação"><button class="va-btn mini" type="submit">Buscar</button></form>' +
+      '<select data-acao="ordem" aria-label="Ordenar" style="height:34px;min-width:0">' + opc + "</select>" +
+      (S.tabEtapa ? '<button class="va-btn mini on" data-acao="limpar-etapa-tab">Etapa: ' + esc(S.tabEtapa) + " ✕</button>" : "") +
+      (S.busca ? '<button class="va-btn mini" data-acao="limpar-busca">Limpar busca</button>' : "") + "</div>";
+    var tab = rows.length ? '<div style="overflow-x:auto"><table><thead><tr><th>Nº</th><th>Abertura</th><th>Conclusão</th><th>Situação</th><th>Etapa atual</th><th>Responsável</th><th class="num">Lead time / idade</th><th class="num">Na etapa atual</th><th>Prazo</th><th class="num">Retornos</th></tr></thead><tbody>' + pag.map(function (r) {
+      return "<tr><td>" + linkSol(r.s) + "</td><td>" + fmtData(r.inicio) + "</td><td>" + fmtData(r.fim) + "</td><td>" + r.situacao + "</td><td>" + esc(r.etapa) + "</td><td>" + esc(r.resp) + '</td><td class="num">' + fmtDur(r.tempo) + '</td><td class="num">' + (r.s.ativo ? fmtDur(r.tempoEtapa) : "–") + "</td><td>" + (r.vencida ? '<span style="color:#ff8a80">Vencida</span>' : r.s.ativo ? "Em dia" : "–") + '</td><td class="num">' + (r.retornos || "") + "</td></tr>";
+    }).join("") + "</tbody></table></div>" : '<div class="va-sub" style="padding:8px">Nenhuma solicitação encontrada.</div>';
+    var nav = rows.length > porPag ? '<div class="va-noprint" style="display:flex;gap:8px;align-items:center;margin-top:8px;font-size:12px"><button class="va-btn mini" data-acao="pag-ant"' + (S.pag ? "" : " disabled") + '>‹ Anterior</button><span>Página ' + (S.pag + 1) + " de " + paginas + " · " + fmtInt(rows.length) + ' solicitações</span><button class="va-btn mini" data-acao="pag-prox"' + (S.pag < paginas - 1 ? "" : " disabled") + ">Próxima ›</button></div>" : '<div class="va-sub" style="margin-top:6px">' + fmtInt(rows.length) + " solicitações</div>";
+    return '<section class="va-card" id="va-tabela" style="margin-top:16px"><h2>Solicitações</h2><div class="va-sub">Entradas no período e todas em andamento. O número abre a solicitação no Zeev. Lista completa no Excel.</div>' + ctrl + tab + nav + "</section>";
+  }
+
+  function definicoesHtml() {
+    return '<details class="va-card va-noprint" style="margin-top:16px"><summary style="cursor:pointer;font-weight:600">Como ler os indicadores</summary><dl style="margin-top:10px">' +
+      Object.keys(DEF).map(function (k) { return "<dt>" + esc(DEF[k][0]) + "</dt><dd>" + esc(DEF[k][1]) + " " + esc(DEF[k][2]) + "</dd>"; }).join("") +
+      "<dt>Amostra pequena (*)</dt><dd>Menos de " + CFG.minAmostra + " casos na base do número. Use como indicativo, não como conclusão.</dd>" +
+      "<dt>Janela consultada</dt><dd>O painel busca solicitações abertas desde " + fmtData(S.janelaDe) + ". Solicitações abertas antes disso e ainda ativas não aparecem no estoque.</dd>" +
+      "</dl></details>";
+  }
+
+  // Configuração e diagnóstico: só no modo admin (#analytics=CODIGO&admin).
+  function adminHtml() {
+    if (!ehAdmin()) return "";
+    var proc = lista()[S.proc];
+    if (!proc) return "";
+    var flow = proc.flowId, auto = modoAutomatico(flow);
+    var texto = (camposManuais(flow) || camposDoProcesso(flow).concat(camposNumericos(flow))).map(function (x) { return x.campo + (x.rotulo !== x.campo ? "=" + x.rotulo : ""); }).join(", ");
+    var est = "width:100%;margin-top:6px;border-radius:10px;border:1px solid rgba(254,197,62,.45);background:#241f42;color:#fff;padding:8px;font:13px Consolas,monospace";
+    var campos = '<form data-acao="campos" style="display:flex;flex-wrap:wrap;gap:8px;margin-top:8px;align-items:flex-end"><label style="flex:1 1 420px;font-size:12px;color:#cfc9ea">' + (auto ? "Campos descobertos automaticamente (categorias e números). Para fixar uma lista ou renomear, edite e salve. Deixe vazio e salve para voltar à descoberta automática. " : "Lista configurada. Deixe vazio e salve para usar a descoberta automática. ") + 'Nomes técnicos separados por vírgula; use nome=Rótulo. Números (ex.: quantidade, nota) são somados e tirados a média; datas e tabelas são ignoradas. Nunca nome, CPF, e-mail, telefone, dados bancários ou de saúde.<textarea name="lista" rows="2" style="' + est + '">' + esc(texto) + '</textarea></label><button class="va-btn" type="submit">Salvar e atualizar</button></form>';
+    var sla = '<form data-acao="sla" style="display:flex;gap:8px;align-items:flex-end;margin-top:12px"><label style="font-size:12px;color:#cfc9ea">SLA do processo (dias corridos, da abertura à conclusão). Vazio = usar o prazo das tarefas. Fica salvo só neste navegador; para valer para todos, copie para CFG.slaPorProcesso.<input class="va-in" name="sla" inputmode="decimal" value="' + (slaDias() || "") + '" style="display:block;margin-top:6px;width:120px"></label><button class="va-btn" type="submit">Salvar</button></form>';
+    var diag = CFG.diagnostico && S.diag ? '<details style="margin-top:12px"><summary style="cursor:pointer;font-size:12px">Diagnóstico da API (só nomes de campos, sem valores)</summary><div class="va-diag">' + esc(JSON.stringify(S.diag, null, 2)) + "</div></details>" : "";
+    return '<details class="va-card va-noprint" style="margin-top:16px"><summary style="cursor:pointer;font-weight:600">Administração do painel</summary>' + campos + sla + diag + "</details>";
+  }
+
   function aplicarPeriodo() {
-    if (!S.janelaDe || S.de < S.janelaDe) carregar(true); else desenhar();
+    S.pag = 0;
+    if (!S.janelaDe || inicioNecessario() < S.janelaDe) carregar(true); else desenhar();
   }
   function dataInput(d) { var z = new Date(d.getTime() - d.getTimezoneOffset() * 60000); return z.toISOString().slice(0, 10); }
   function filtrosHtml(chips) {
     var cs = lista()[S.proc] ? camposDoProcesso(lista()[S.proc].flowId) : [];
     var est = "height:38px;padding:0 10px;border-radius:10px;border:1px solid rgba(254,197,62,.45);background:#241f42;color:#fff;font:600 13px Inter,Segoe UI,sans-serif";
     var datas = (S.datasAbertas || S.periodo === "custom") ? '<form data-acao="datas" style="display:flex;gap:6px;align-items:flex-end;flex-wrap:wrap"><label class="va-sub" style="display:flex;flex-direction:column;gap:4px;font-size:11px">De<input type="date" name="de" value="' + dataInput(S.de) + '" style="' + est + '"></label><label class="va-sub" style="display:flex;flex-direction:column;gap:4px;font-size:11px">Até<input type="date" name="ate" value="' + dataInput(S.ate) + '" style="' + est + '"></label><button class="va-btn" type="submit" style="height:38px">Aplicar</button></form>' : "";
-    // Construtor de filtros: Campo 1, Campo 2... cada um com a escolha do campo e do valor.
     var usados = S.linhas.filter(Boolean);
     var selects = S.sol.length && cs.length ? S.linhas.map(function (campo, i) {
       var opcCampos = '<option value="">Escolha o campo</option>' + cs.filter(function (c) { return c.campo === campo || usados.indexOf(c.campo) < 0; }).map(function (c) {
@@ -796,27 +1206,12 @@
       var selValor = '<select data-linha-valor="' + i + '" aria-label="Valor do campo ' + (i + 1) + '"' + (campo ? "" : " disabled") + ' style="' + est + ";min-width:170px;max-width:240px" + (atual ? ";border-color:#fec53e;background:#3d3424" : "") + '"><option value="">Todos</option>' + vals.map(function (v) { return '<option value="' + esc(v.valor) + '"' + (v.valor === atual ? " selected" : "") + ">" + esc(v.valor) + " (" + v.q + ")</option>"; }).join("") + "</select>";
       return '<div style="display:flex;flex-direction:column;gap:4px"><span class="va-sub" style="font-size:11px">Campo ' + (i + 1) + '</span><div style="display:flex;gap:6px"><select data-linha-campo="' + i + '" aria-label="Campo ' + (i + 1) + '" style="' + est + ';min-width:160px;max-width:220px">' + opcCampos + "</select>" + selValor +
         (S.linhas.length > 1 ? '<button class="va-btn" data-acao="remover-linha" data-i="' + i + '" aria-label="Remover campo ' + (i + 1) + '" style="height:38px;padding:0 10px">✕</button>' : "") + "</div></div>";
-    }).join("") + (S.linhas.length < 4 && usados.length < cs.length ? '<button class="va-btn" data-acao="adicionar-linha" style="height:38px">+ Campo</button>' : "") : (S.sol.length ? '<span class="va-sub">Nenhum campo de categoria encontrado neste processo. Configure em "Configurar campos", no fim da página.</span>' : "");
+    }).join("") + (S.linhas.length < 4 && usados.length < cs.length ? '<button class="va-btn" data-acao="adicionar-linha" style="height:38px">+ Campo</button>' : "") : "";
     return '<section class="va-card va-noprint" style="margin-bottom:14px;padding:12px 15px"><div style="display:flex;flex-wrap:wrap;gap:14px;align-items:flex-end">' +
       '<div style="display:flex;flex-direction:column;gap:4px"><span class="va-sub" style="font-size:11px">Período</span><div role="group" aria-label="Período" style="display:flex;gap:6px;flex-wrap:wrap">' + chips + "</div></div>" + datas + selects +
       (temFiltros() ? '<button class="va-btn" data-acao="limpar-filtro" style="height:38px">Limpar filtros</button>' : "") + "</div></section>";
   }
-  function resultadoHtml(c) {
-    var q = c.consulta;
-    var desc = (temFiltros() ? textoFiltros() : "Todas as solicitações") + " · " + rotuloPeriodo();
-    var mini = [["Em andamento", fmtInt(q.andamento), "#fff"], ["Concluídas", fmtInt(q.concluidas), "#a99cf0"], ["Canceladas", fmtInt(q.canceladas), "#c9c3e6"], ["Ciclo médio", fmt1(q.ciclo) + " d", "#fec53e"], ["Com atraso", Math.round(q.pctAtraso * 100) + "%", "#ff8a80"]]
-      .map(function (m) { return '<div><small style="display:block;font-size:11px;color:#c9c3e6">' + m[0] + '</small><b style="font-size:19px;color:' + m[2] + '">' + m[1] + "</b></div>"; }).join("");
-    var serie = c.serie.map(function (s) { return { rot: s.rot, ab: s.ab, co: s.co }; });
-    return '<section class="va-card" style="margin-bottom:16px;display:flex;flex-wrap:wrap;gap:22px;align-items:center;background:linear-gradient(120deg,rgba(254,197,62,.12),rgba(255,255,255,.04));border-color:rgba(254,197,62,.35)">' +
-      '<div style="flex:1 1 300px;min-width:0"><div class="va-sub" style="text-transform:uppercase;letter-spacing:.8px;font-size:11px">Resultado da consulta</div><div style="display:flex;align-items:baseline;gap:10px;margin:4px 0"><span style="font-size:46px;font-weight:700;color:#fec53e;line-height:1">' + fmtInt(q.total) + '</span><span style="font-size:15px">solicitações abertas</span></div><div class="va-sub" style="font-size:13px">' + esc(desc) + '</div><div style="display:flex;flex-wrap:wrap;gap:20px;margin-top:14px">' + mini + "</div></div>" +
-      '<div style="flex:2 1 460px;min-width:0">' + svgBarras(serie, 720) + '<div class="va-sub" style="display:flex;gap:14px"><span>■ <span style="color:#fec53e">Abertas</span></span><span>■ <span style="color:#a99cf0">Concluídas</span></span></div></div></section>';
-  }
-  function kpi(r, v, s, cor) { return '<div class="va-kpi"><small>' + r + '</small><b style="color:' + cor + '">' + v + '</b><span class="va-sub">' + s + "</span></div>"; }
   function toastHtml() { return S.toast ? '<div class="va-toast" role="status">' + esc(S.toast) + "</div>" : ""; }
-  function diagHtml() {
-    if (!CFG.diagnostico || !S.diag) return "";
-    return '<details class="va-card va-noprint" style="margin-top:16px"><summary style="cursor:pointer;font-weight:600">Diagnóstico da API (só nomes de campos, sem valores)</summary><div class="va-diag">' + esc(JSON.stringify(S.diag, null, 2)) + "</div></details>";
-  }
 
   // ======================= EVENTOS =======================
   function ligar() {
@@ -824,6 +1219,7 @@
       var b = ev.target.closest("button");
       if (!b) return;
       if (b.dataset.periodo) { definirDias(+b.dataset.periodo); S.datasAbertas = false; S.etapaSel = null; aplicarPeriodo(); return; }
+      if (b.dataset.modo) { S.modo = b.dataset.modo; desenhar(); return; }
       if (b.dataset.campoAba) { S.campoAba = b.dataset.campoAba; desenhar(); return; }
       if (b.dataset.valor !== undefined) {
         if (S.filtros[S.campoAba] === b.dataset.valor) delete S.filtros[S.campoAba];
@@ -834,18 +1230,23 @@
             if (vazia > -1) S.linhas[vazia] = S.campoAba; else S.linhas.push(S.campoAba);
           }
         }
-        S.etapaSel = null; desenhar(); return;
+        S.etapaSel = null; S.pag = 0; desenhar(); return;
       }
       if (b.dataset.etapa) { S.etapaSel = b.dataset.etapa; desenhar(); return; }
       var a = b.dataset.acao;
       if (a === "fechar") fechar();
       else if (a === "excel") exportarExcel();
       else if (a === "pdf") exportarPdf();
-      else if (a === "recarregar") carregar();
-      else if (a === "limpar-filtro") { S.filtros = {}; S.linhas = [""]; S.etapaSel = null; desenhar(); }
+      else if (a === "recarregar") carregar(true);
+      else if (a === "limpar-filtro") { S.filtros = {}; S.linhas = [""]; S.etapaSel = null; S.pag = 0; desenhar(); }
       else if (a === "adicionar-linha") { S.linhas.push(""); desenhar(); }
-      else if (a === "remover-linha") { var rm = S.linhas.splice(+b.dataset.i, 1)[0]; if (rm) delete S.filtros[rm]; if (!S.linhas.length) S.linhas = [""]; S.etapaSel = null; desenhar(); }
+      else if (a === "remover-linha") { var rm = S.linhas.splice(+b.dataset.i, 1)[0]; if (rm) delete S.filtros[rm]; if (!S.linhas.length) S.linhas = [""]; S.etapaSel = null; S.pag = 0; desenhar(); }
       else if (a === "personalizado") { S.datasAbertas = !S.datasAbertas; desenhar(); }
+      else if (a === "ver-etapa") { S.tabEtapa = S.etapaSel; S.pag = 0; S.ordem = "etapa"; desenhar(); var t = raiz.querySelector("#va-tabela"); if (t) t.scrollIntoView({ behavior: "smooth" }); }
+      else if (a === "limpar-etapa-tab") { S.tabEtapa = null; S.pag = 0; desenhar(); }
+      else if (a === "limpar-busca") { S.busca = ""; S.pag = 0; desenhar(); }
+      else if (a === "pag-ant") { S.pag = Math.max(0, S.pag - 1); desenhar(); }
+      else if (a === "pag-prox") { S.pag++; desenhar(); }
     });
     raiz.addEventListener("change", function (ev) {
       if (ev.target.dataset.linhaCampo !== undefined) {
@@ -853,48 +1254,50 @@
         if (antigo) delete S.filtros[antigo];
         S.linhas[i] = ev.target.value;
         if (ev.target.value) S.campoAba = ev.target.value;
-        S.etapaSel = null; desenhar(); return;
+        S.etapaSel = null; S.pag = 0; desenhar(); return;
       }
       if (ev.target.dataset.linhaValor !== undefined) {
         var c2 = S.linhas[+ev.target.dataset.linhaValor];
         if (c2) { if (ev.target.value) S.filtros[c2] = ev.target.value; else delete S.filtros[c2]; }
-        S.etapaSel = null; desenhar(); return;
+        S.etapaSel = null; S.pag = 0; desenhar(); return;
       }
-      if (ev.target.dataset.filtro) {
-        var campo = ev.target.dataset.filtro, v = ev.target.value;
-        if (v) S.filtros[campo] = v; else delete S.filtros[campo];
-        S.etapaSel = null; desenhar(); return;
-      }
+      if (ev.target.dataset.acao === "ordem") { S.ordem = ev.target.value; S.pag = 0; desenhar(); return; }
       if (ev.target.dataset.acao === "processo") { S.proc = +ev.target.value; marcarEndereco(lista()[S.proc].flowId); carregar(); }
     });
     raiz.addEventListener("submit", function (ev) {
-      if (ev.target.dataset.acao !== "codigo") return;
+      var acao = ev.target.dataset.acao, f = ev.target.elements;
+      if (!acao) return;
       ev.preventDefault();
-      selecionarCodigo(ev.target.elements.codigo.value);
-    });
-    raiz.addEventListener("submit", function (ev) {
-      if (ev.target.dataset.acao !== "datas") return;
-      ev.preventDefault();
-      var f = ev.target.elements, d1 = f.de.value, d2 = f.ate.value;
-      if (!d1 || !d2) return avisar("Preencha as duas datas.");
-      var de = new Date(d1 + "T00:00:00"), ate = new Date(d2 + "T23:59:59");
-      if (de > ate) return avisar("A data inicial é depois da final.");
-      S.periodo = "custom"; S.de = de; S.ate = ate; S.etapaSel = null;
-      aplicarPeriodo();
-    });
-    raiz.addEventListener("submit", function (ev) {
-      if (ev.target.dataset.acao !== "campos") return;
-      ev.preventDefault();
-      var txt = ev.target.elements.lista.value, flow = lista()[S.proc].flowId;
-      var novos = txt.split(/[,;\n]/).map(function (x) { return x.trim().replace(/^inp/, ""); }).filter(Boolean).map(function (x) {
-        var p = x.split("="); return { campo: p[0].trim(), rotulo: (p[1] || p[0]).trim() };
-      });
-      try {
-        if (novos.length) localStorage.setItem(CHAVE + ":campos:" + flow, JSON.stringify(novos));
-        else { localStorage.removeItem(CHAVE + ":campos:" + flow); localStorage.removeItem(CHAVE + ":auto:" + flow); delete S.descobertos[flow]; }
-      } catch (e) {}
-      S.campoAba = null; S.filtros = {}; S.linhas = [""];
-      carregar();
+      if (acao === "codigo") { selecionarCodigo(f.codigo.value); return; }
+      if (acao === "busca") { S.busca = f.q.value.trim(); S.pag = 0; desenhar(); return; }
+      if (acao === "datas") {
+        var d1 = f.de.value, d2 = f.ate.value;
+        if (!d1 || !d2) return avisar("Preencha as duas datas.");
+        var de = new Date(d1 + "T00:00:00"), ate = new Date(d2 + "T23:59:59");
+        if (de > ate) return avisar("A data inicial é depois da final.");
+        S.periodo = "custom"; S.de = de; S.ate = ate; S.etapaSel = null;
+        aplicarPeriodo();
+        return;
+      }
+      if (acao === "sla") {
+        var v = parseFloat(String(f.sla.value).replace(",", ".")), flow = lista()[S.proc].flowId;
+        try { if (v > 0) localStorage.setItem(CHAVE + ":sla:" + flow, String(v)); else localStorage.removeItem(CHAVE + ":sla:" + flow); } catch (e) {}
+        avisar(v > 0 ? "SLA de " + v + " dias salvo neste navegador." : "SLA removido: usando o prazo das tarefas.");
+        return;
+      }
+      if (acao === "campos") {
+        var txt = f.lista.value, fl = lista()[S.proc].flowId;
+        var novos = txt.split(/[,;\n]/).map(function (x) { return x.trim().replace(/^inp/, ""); }).filter(Boolean).map(function (x) {
+          var p = x.split("="); return { campo: p[0].trim(), rotulo: (p[1] || p[0]).trim() };
+        });
+        try {
+          if (novos.length) localStorage.setItem(CHAVE + ":campos:" + fl, JSON.stringify(novos));
+          else { localStorage.removeItem(CHAVE + ":campos:" + fl); localStorage.removeItem(CHAVE + ":auto:" + fl); delete S.descobertos[fl]; }
+        } catch (e) {}
+        delete S.camposAuto[fl]; delete S.camposNum[fl];
+        S.campoAba = null; S.filtros = {}; S.linhas = [""];
+        carregar();
+      }
     });
     raiz.addEventListener("pointermove", function (ev) {
       var p = ev.target.closest && ev.target.closest("[data-palco]");
@@ -939,5 +1342,5 @@
   if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", verificar); else verificar();
 
   // Para testes no console: window.VitruAnalytics.cfg.processos = [...]; window.VitruAnalytics.abrir();
-  window.VitruAnalytics = { cfg: CFG, campos: CAMPOS, abrir: abrir, fechar: fechar, recarregar: carregar };
+  window.VitruAnalytics = { cfg: CFG, campos: CAMPOS, abrir: abrir, fechar: fechar, recarregar: carregar, calcular: calcular, linhasExport: linhasExport };
 })();
