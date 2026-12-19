@@ -1,4 +1,4 @@
-// Painel de analytics de processos no Zeev (v0.6 - teste em homologação)
+// Painel de analytics de processos no Zeev (v0.8 - teste em homologação)
 // Automação de Processos Vitru
 // Abre em qualquer tela do Zeev pelo endereço com #analytics, por exemplo:
 //   https://hmlvitru.zeev.it/my/services#analytics
@@ -8,11 +8,25 @@
 //   https://hmlvitru.zeev.it/my/services#analytics=106&admin
 //   (o modo admin só organiza a tela; não é controle de acesso)
 // Carregar no Código customizado:
-//   <script src="https://agentelabsvitru-lang.github.io/login_zeev_vd_hml/painel-analytics.js?v=6" defer></script>
+//   <script src="https://agentelabsvitru-lang.github.io/login_zeev_vd_hml/painel-analytics.js?v=8" defer></script>
 //
 // SEGURANÇA: este arquivo é público (GitHub Pages). Nunca coloque token aqui.
 // Nesta versão de teste, a API é chamada com a sessão de quem está logado,
 // então cada pessoa vê só o que o Zeev já permite que ela veja.
+//
+// O QUE MUDOU NA v0.8
+// - "Relatório em PDF": apresentação 16:9 em páginas de tamanho fixo (capa, resumo, pontos principais,
+//   evolução, estoque, etapas, gargalos, resultado e carga, assuntos, definições). Listas longas viram
+//   mais de um slide em vez de serem cortadas. Substitui a impressão da tela, que cortava os gráficos.
+// - "Excel analítico": uma linha por solicitação com todos os campos do formulário, status, resultado,
+//   etapa atual, responsável e tempos; aba de tarefas; dicionário de campos. Cabeçalho na linha 1 e
+//   autofiltro, pronto para tabela dinâmica.
+//
+// O QUE MUDOU NA v0.7
+// - Período: 7, 30 e 90 dias, 12 meses, mês do calendário (últimos 13) e personalizado de até 1 ano.
+// - Mês compara com o mês anterior (mês atual: mesmos dias). Até 3 meses compara com o período anterior; acima, não.
+// - Em períodos acima de 100 dias, o gráfico agrupa por mês do calendário.
+// - Limite da API sobe para 3.000 registros, com progresso da carga na tela.
 //
 // O QUE MUDOU NA v0.6
 // - Duas bases separadas e nomeadas: "Fluxo do período" (respeita o período) e "Estoque agora" (ignora o período).
@@ -33,7 +47,7 @@
 
   // ======================= CONFIGURAÇÃO =======================
   var CFG = {
-    versao: "0.6-teste",
+    versao: "0.8-teste",
     gatilho: "#analytics",
     // Processos que já aparecem no seletor. Outros podem ser abertos pelo campo "Código"
     // ou pelo endereço #analytics=CODIGO, e ficam guardados neste navegador.
@@ -90,8 +104,18 @@
     camposCodigo: /codigo|^cod[A-Z]|numero|^num[A-Z]|^id[A-Z]|Id$|ano$|^ano|matricula|cep/i,
     urlRelatorio: "/api/2/instances/report",
     porPagina: 30,
-    maxPaginas: 30,
+    // 12 meses de um processo grande passam de 900 registros: limite de 3.000 (100 páginas de 30).
+    // Se a API aceitar recordsPerPage maior, aumente porPagina para reduzir o número de chamadas.
+    maxPaginas: 100,
     pausaMs: 400,
+    // Excel analítico: inclui todos os campos do formulário, inclusive pessoais. A API usa a sessão de quem
+    // está logado, então só sai o que a pessoa já pode ver no Zeev. Mude para false para excluir os
+    // campos que batem com camposSensiveis.
+    analiticoIncluiPessoais: true,
+    // Comparação com o período anterior só até este tamanho (acima disso, a carga dobraria).
+    maxDiasComparacao: 92,
+    // Maior intervalo aceito no filtro personalizado.
+    maxDiasPeriodo: 366,
     diagnostico: true,
     asterisco: "https://agentelabsvitru-lang.github.io/login_zeev_vd_hml/vitru-asterisco.png",
     xlsxCdn: "https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"
@@ -270,9 +294,10 @@
     throw new Error("A API recusou por excesso de chamadas (429). Tente de novo em alguns minutos.");
   }
 
-  async function buscarRelatorio(proc, de, ate) {
+  // camposExtra: lista de campos a pedir (exportação analítica); progresso: função chamada a cada página.
+  async function buscarRelatorio(proc, de, ate, camposExtra, progresso) {
     var P = CFG.parametros, todos = [], cheio = false;
-    var cf = (camposManuais(proc.flowId) || []).map(function (c) { return c.campo; });
+    var cf = camposExtra || (camposManuais(proc.flowId) || []).map(function (c) { return c.campo; });
     if (!cf.length) cf = S.descobertos[proc.flowId] || [];
     for (var pg = 1; pg <= CFG.maxPaginas; pg++) {
       var corpo = {};
@@ -303,10 +328,13 @@
       if (!Array.isArray(lote)) lote = lote.items || lote.data || lote.instances || [];
       todos = todos.concat(lote);
       cheio = lote.length >= CFG.porPagina;
+      if (progresso) progresso(todos.length, pg);
+      var aviso = !camposExtra && raiz && raiz.querySelector(".va-carregando");
+      if (aviso && cheio) aviso.textContent = "Buscando as solicitações de " + proc.nome + "… " + fmtInt(todos.length) + " até agora (página " + pg + ")";
       if (!cheio) break;
       await espera(CFG.pausaMs);
     }
-    S.truncado = cheio;
+    if (camposExtra) todos.truncado = cheio; else S.truncado = cheio;
     return todos;
   }
 
@@ -497,14 +525,46 @@
     return Object.keys(S.filtros).map(function (k) { return rotuloCampo(k) + " = " + S.filtros[k]; }).join(" · ");
   }
   function noPeriodo(d) { return entre(d, S.de, S.ate); }
-  function rotuloPeriodo() { return S.periodo === "custom" ? fmtData(S.de) + " a " + fmtData(S.ate) : "últimos " + S.periodo + " dias"; }
+  var MESES = ["janeiro", "fevereiro", "março", "abril", "maio", "junho", "julho", "agosto", "setembro", "outubro", "novembro", "dezembro"];
+  function rotuloPeriodo() {
+    if (S.periodo === "custom") return fmtData(S.de) + " a " + fmtData(S.ate);
+    if (S.periodo === "mes") return MESES[S.de.getMonth()] + " de " + S.de.getFullYear() + (S.ate.getMonth() === S.de.getMonth() && S.ate < fimDoMes(S.de) ? " (até hoje)" : "");
+    if (S.periodo === 365) return "últimos 12 meses";
+    return "últimos " + S.periodo + " dias";
+  }
   function definirDias(n) {
     S.periodo = n; S.ate = new Date(); S.de = new Date(Date.now() - n * DIA);
   }
-  // Início da janela que precisa estar carregada: período anterior + histórico antes dele.
-  function inicioNecessario() {
+  function fimDoMes(d) { return new Date(d.getFullYear(), d.getMonth() + 1, 0, 23, 59, 59, 999); }
+  // "AAAA-MM" -> mês do calendário inteiro (ou até agora, se for o mês atual).
+  function definirMes(am) {
+    var p = am.split("-"), de = new Date(+p[0], +p[1] - 1, 1, 0, 0, 0);
+    S.periodo = "mes"; S.mes = am; S.de = de; S.ate = new Date(Math.min(fimDoMes(de).getTime(), Date.now()));
+  }
+  // Período anterior comparável, ou null quando o período é longo demais para valer a carga extra.
+  function periodoAnterior() {
+    if (S.periodo === "mes") {
+      var de = new Date(S.de.getFullYear(), S.de.getMonth() - 1, 1);
+      // Mês atual (incompleto): compara com os mesmos dias do mês anterior.
+      var ate = new Date(Math.min(fimDoMes(de).getTime(), de.getTime() + (S.ate - S.de)));
+      return { de: de, ate: ate };
+    }
     var dur = S.ate - S.de;
-    return new Date(S.de.getTime() - dur - CFG.historicoDias * DIA);
+    if (dur > CFG.maxDiasComparacao * DIA) return null;
+    return { de: new Date(S.de.getTime() - dur), ate: S.de };
+  }
+  // Início da janela que precisa estar carregada: período anterior (se houver) + histórico antes dele.
+  function inicioNecessario() {
+    var ant = periodoAnterior();
+    return new Date((ant ? ant.de : S.de).getTime() - CFG.historicoDias * DIA);
+  }
+  function opcoesMes() {
+    var out = [], d = new Date();
+    for (var i = 0; i < 13; i++) {
+      var m = new Date(d.getFullYear(), d.getMonth() - i, 1);
+      out.push([m.getFullYear() + "-" + String(m.getMonth() + 1).padStart(2, "0"), MESES[m.getMonth()].charAt(0).toUpperCase() + MESES[m.getMonth()].slice(1) + "/" + String(m.getFullYear()).slice(2)]);
+    }
+    return out;
   }
   function valoresDoCampo(campo) {
     var m = {};
@@ -535,7 +595,7 @@
   // ======================= CÁLCULOS =======================
   function calcular() {
     var agora = new Date(), de = S.de, ate = S.ate, dur = ate - de, H = CFG.historicoDias * DIA;
-    var deAnt = new Date(de.getTime() - dur);
+    var pa = periodoAnterior();
     var todos = filtrados(), sla = slaDias(), flow = lista()[S.proc].flowId;
 
     // Fluxo de um intervalo. Só entram solicitações abertas até H dias antes do intervalo,
@@ -560,7 +620,7 @@
       };
     }
     var atual = fluxo(de, ate);
-    var ant = S.janelaDe && new Date(deAnt.getTime() - H) >= new Date(S.janelaDe.getTime() - 1000) ? fluxo(deAnt, de) : null;
+    var ant = pa && S.janelaDe && new Date(pa.de.getTime() - H) >= new Date(S.janelaDe.getTime() - 1000) ? fluxo(pa.de, pa.ate) : null;
 
     // Estoque agora (ignora o período; respeita os filtros de campo)
     var abertas = todos.filter(function (s) { return s.ativo; });
@@ -638,12 +698,23 @@
 
     // Série: entradas, conclusões e estoque no fim de cada intervalo
     var R = Math.max(1, dias(de, ate)), passo = R <= 14 ? 1 : R <= 100 ? 7 : 30;
-    var nBaldes = Math.ceil(R / passo), serie = [];
-    for (var b = 0; b < nBaldes; b++) {
-      var iniB = new Date(de.getTime() + b * passo * DIA), fimB = new Date(Math.min(ate.getTime(), iniB.getTime() + passo * DIA));
+    var baldes = [];
+    if (passo === 30) {
+      // Períodos longos: um intervalo por mês do calendário (o primeiro e o último podem ser parciais).
+      for (var m = new Date(de.getFullYear(), de.getMonth(), 1); m <= ate; m = new Date(m.getFullYear(), m.getMonth() + 1, 1))
+        baldes.push([new Date(Math.max(m.getTime(), de.getTime())), new Date(Math.min(fimDoMes(m).getTime(), ate.getTime()))]);
+    } else {
+      for (var k = 0; k < Math.ceil(R / passo); k++) {
+        var i0 = new Date(de.getTime() + k * passo * DIA);
+        baldes.push([i0, new Date(Math.min(ate.getTime(), i0.getTime() + passo * DIA))]);
+      }
+    }
+    var serie = [];
+    for (var b = 0; b < baldes.length; b++) {
+      var iniB = baldes[b][0], fimB = baldes[b][1];
       var dentro = function (d) { return !!d && (b === 0 ? d >= iniB : d > iniB) && d <= fimB; };
       serie.push({
-        rot: passo === 30 ? iniB.toLocaleDateString("pt-BR", { month: "short", year: "2-digit" }).replace(". de ", "/").replace(".", "") : iniB.toLocaleDateString("pt-BR", { day: "2-digit", month: "2-digit" }),
+        rot: passo === 30 ? MESES[iniB.getMonth()].slice(0, 3) + "/" + String(iniB.getFullYear()).slice(2) : iniB.toLocaleDateString("pt-BR", { day: "2-digit", month: "2-digit" }),
         ab: atual.pool.filter(function (s) { return dentro(s.inicio); }).length,
         co: atual.pool.filter(function (s) { return !s.ativo && !s.cancelada && dentro(s.fim); }).length,
         wip: todos.filter(function (s) { return s.inicio && s.inicio <= fimB && (!s.fim || s.fim > fimB); }).length
@@ -815,31 +886,328 @@
     var ins = [["Tipo", "Insight"]].concat(c.insights.map(function (i) { return [i[0], i[1]]; }));
     return { Indicadores: ind, Insights: ins, Solicitacoes: sol, Etapas: et, Analistas: an, Assuntos: dist, Definicoes: defs };
   }
-  async function exportarExcel() {
-    if (!S.sol.length) return avisar("Não há dados para exportar.");
-    var abas = linhasExport(), proc = lista()[S.proc];
-    var nome = "Analytics " + proc.nome + " " + new Date().toISOString().slice(0, 10);
+  function hojeISO() { return new Date().toISOString().slice(0, 10); }
+  // Gera .xlsx (ou CSV da aba principal, se o gerador não carregar). comFiltro: abas que ganham autofiltro.
+  async function baixarXlsx(abas, nome, abaCsv, comFiltro) {
     try {
       if (!window.XLSX) await carregarScript(CFG.xlsxCdn);
-      var wb = window.XLSX.utils.book_new();
-      Object.keys(abas).forEach(function (k) { window.XLSX.utils.book_append_sheet(wb, window.XLSX.utils.aoa_to_sheet(abas[k]), k); });
-      window.XLSX.writeFile(wb, nome + ".xlsx");
+      var X = window.XLSX, wb = X.utils.book_new();
+      Object.keys(abas).forEach(function (k) {
+        var dados = abas[k], ws = X.utils.aoa_to_sheet(dados, { cellDates: true, dateNF: "dd/mm/yyyy hh:mm" });
+        if (comFiltro && comFiltro.indexOf(k) > -1 && dados.length > 1) ws["!autofilter"] = { ref: ws["!ref"] };
+        var ref = comFiltro && comFiltro.indexOf(k) > -1 ? dados[0] : dados.reduce(function (m, l) { return l.length > m.length ? l : m; }, []);
+        ws["!cols"] = (ref || []).map(function (h, c) {
+          var m = comFiltro && comFiltro.indexOf(k) > -1 ? String(h || "").length : 8;
+          dados.slice(0, 300).forEach(function (l) { var v = l[c]; m = Math.max(m, v instanceof Date ? 16 : String(v == null ? "" : v).length); });
+          return { wch: Math.min(45, Math.max(8, m + 2)) };
+        });
+        X.utils.book_append_sheet(wb, ws, k.slice(0, 31));
+      });
+      X.writeFile(wb, nome + ".xlsx");
     } catch (e) {
-      var csv = abas.Solicitacoes.map(function (l) { return l.map(function (v) { return '"' + String(v == null ? "" : v).replace(/"/g, '""') + '"'; }).join(";"); }).join("\r\n");
+      var csv = abas[abaCsv].map(function (l) { return l.map(function (v) { v = v instanceof Date ? fmtDataHora(v) : v; return '"' + String(v == null ? "" : v).replace(/"/g, '""') + '"'; }).join(";"); }).join("\r\n");
       var el = document.createElement("a");
       el.href = URL.createObjectURL(new Blob(["\ufeff" + csv], { type: "text/csv;charset=utf-8" }));
       el.download = nome + ".csv"; el.click();
-      avisar("Não consegui carregar o gerador de Excel; baixei em CSV.");
+      avisar("Não consegui carregar o gerador de Excel; baixei a aba principal em CSV.");
     }
   }
-  function exportarPdf() {
+  async function exportarExcel() {
     if (!S.sol.length) return avisar("Não há dados para exportar.");
-    var r = raiz.querySelector(".va-print-cab");
-    r.textContent = lista()[S.proc].nome + " · " + rotuloPeriodo() + (temFiltros() ? " · " + textoFiltros() : "") + " · exportado por " + usuarioLogado() + " em " + fmtDataHora(new Date()) + " · uso interno";
-    document.documentElement.classList.add("va-imprimindo");
-    setTimeout(function () { window.print(); document.documentElement.classList.remove("va-imprimindo"); }, 50);
+    await baixarXlsx(linhasExport(), "Analytics " + lista()[S.proc].nome + " " + hojeISO(), "Solicitacoes");
   }
-  function avisar(t) { S.toast = t; desenhar(); clearTimeout(avisar._t); avisar._t = setTimeout(function () { S.toast = ""; desenhar(); }, 3500); }
+
+  // ---------- Excel analítico: uma linha por solicitação, todos os campos do formulário ----------
+  function num2(v) { return v == null || isNaN(v) ? "" : +v.toFixed(2); }
+  function valorBruto(v) {
+    if (v == null) return "";
+    if (Array.isArray(v)) return v.map(valorBruto).filter(function (x) { return x !== ""; }).join(" | ");
+    if (typeof v === "object") return String(v.text || v.name || v.label || v.value || JSON.stringify(v));
+    return String(v).trim();
+  }
+  // Nomes de todos os campos: tela de detalhe de uma solicitação + o que já veio da API.
+  async function todosOsCampos() {
+    var nomes = [], vistos = {};
+    function add(n) { n = String(n || "").replace(/^inp/, ""); if (n && !vistos[n]) { vistos[n] = 1; nomes.push(n); } }
+    var comLink = S.sol.find(function (x) { return x.link; });
+    if (comLink) {
+      try {
+        var html = await (await fetch(comLink.link, { credentials: "same-origin" })).text();
+        new DOMParser().parseFromString(html, "text/html").querySelectorAll("[xname]").forEach(function (e) { add(e.getAttribute("xname")); });
+      } catch (e) {}
+    }
+    S.brutos.forEach(function (b) {
+      var cf = pega(b, CAMPOS.campos);
+      if (Array.isArray(cf)) cf.forEach(function (c) { add(c.name || c.fieldName || c.id); }); else if (cf) Object.keys(cf).forEach(add);
+    });
+    return nomes;
+  }
+  async function buscarComCampos(proc, nomes, progresso) {
+    try { return await buscarRelatorio(proc, S.janelaDe, new Date(), nomes, progresso); }
+    catch (e) {
+      if (!e.status || e.status === 429 || nomes.length <= 20) throw e;
+      // Lista longa recusada pela API: busca em blocos de 20 campos e junta por solicitação.
+      var porId = {}, ordem = [], trunc = false;
+      for (var i = 0; i < nomes.length; i += 20) {
+        var lote = await buscarRelatorio(proc, S.janelaDe, new Date(), nomes.slice(i, i + 20), progresso);
+        trunc = trunc || lote.truncado;
+        lote.forEach(function (b) {
+          var id = pega(b, CAMPOS.id), cf = [].concat(pega(b, CAMPOS.campos) || []);
+          if (!porId[id]) { b.formFields = cf; porId[id] = b; ordem.push(id); }
+          else porId[id].formFields = porId[id].formFields.concat(cf);
+        });
+      }
+      var out = ordem.map(function (id) { return porId[id]; });
+      out.truncado = trunc;
+      return out;
+    }
+  }
+  // Números e datas viram tipos do Excel; códigos, documentos e valores com zero à esquerda ficam como texto.
+  var NAO_NUMERO = /cpf|cnpj|telefone|celular|fone|whats|\brg\b|cep|matricula|chapa|conta|agencia|pix|protocolo/i;
+  function tipar(nome, v) {
+    if (typeof v !== "string" || !v || v.indexOf(" | ") > -1) return v;
+    if (/^-?\d+([.,]\d+)?$/.test(v) && !/^-?0\d/.test(v) && !CFG.camposCodigo.test(nome) && !NAO_NUMERO.test(nome) && v.replace(/\D/g, "").length < 12) return numero(v);
+    var m = v.match(/^(\d{4})-(\d{2})-(\d{2})$/) || null;
+    if (m) return new Date(+m[1], +m[2] - 1, +m[3]);
+    m = v.match(/^(\d{2})\/(\d{2})\/(\d{4})$/);
+    if (m) return new Date(+m[3], +m[2] - 1, +m[1]);
+    if (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/.test(v)) { var d = new Date(v); if (!isNaN(d)) return d; }
+    return v;
+  }
+  function linhasAnaliticas(brutos, nomes, incluirSens) {
+    var agora = new Date(), ids = {};
+    linhasTabela().forEach(function (r) { ids[String(r.id)] = r; }); // período, filtros e em andamento
+    var usar = nomes.filter(function (n) { return incluirSens || !CFG.camposSensiveis.test(n); });
+    var excluidos = nomes.filter(function (n) { return usar.indexOf(n) < 0; });
+    var cab = ["ID", "Link", "Abertura", "Conclusão", "Status", "Resultado do fluxo", "Etapa atual", "Responsável atual", "Lead time ou idade (dias)", "Tempo na etapa atual (dias)", "Tarefa vencida", "Retornos"].concat(usar.map(rotuloAuto));
+    var linhas = [], tarefas = [["ID da solicitação", "Etapa", "Início", "Fim", "Prazo", "Situação", "No prazo", "Duração ou idade (dias)", "Executor ou responsável", "Retorno"]];
+    brutos.forEach(function (b) {
+      var r = ids[String(pega(b, CAMPOS.id))];
+      if (!r) return;
+      var vals = {}, cf = pega(b, CAMPOS.campos);
+      if (Array.isArray(cf)) cf.forEach(function (c) { var k = c.name || c.fieldName || c.id; if (k) (vals[k] = vals[k] || []).push(c.value != null ? c.value : c.values); });
+      else if (cf) Object.keys(cf).forEach(function (k) { vals[k] = [cf[k]]; });
+      linhas.push([r.id, r.link || "", r.inicio || "", r.fim || "", r.situacao, r.s.resultado || "", r.etapa, r.resp, num2(r.tempo), r.s.ativo ? num2(r.tempoEtapa) : "", r.vencida ? "Sim" : "Não", r.retornos].concat(usar.map(function (n) { return tipar(n, valorBruto(vals[n])); })));
+      r.s.tarefas.forEach(function (t) {
+        tarefas.push([r.id, t.etapa, t.inicio || "", t.fim || "", t.prazo || "", t.aberta ? "Aberta" : "Concluída", t.prazo ? (t.atrasada ? "Não" : "Sim") : "", num2(t.inicio ? dias(t.inicio, t.fim || agora) : null), t.executor || "", t.retorno ? "Sim" : ""]);
+      });
+    });
+    var dic = [["Nome técnico", "Coluna no Excel", "Situação"]].concat(nomes.map(function (n) {
+      return [n, rotuloAuto(n), usar.indexOf(n) < 0 ? "Excluído (CFG.analiticoIncluiPessoais = false)" : S.grade[n] ? "Incluído (campo de tabela: valores separados por |)" : "Incluído"];
+    }));
+    return { cab: cab, linhas: linhas, tarefas: tarefas, dic: dic, excluidos: excluidos };
+  }
+  async function exportarAnalitico() {
+    if (!S.sol.length) return avisar("Não há dados para exportar.");
+    if (S.exportando) return avisar("Já existe uma exportação em andamento.");
+    S.exportando = true;
+    var proc = lista()[S.proc];
+    try {
+      avisar("Lendo os campos do processo…", true);
+      var nomes = await todosOsCampos();
+      var brutos = await buscarComCampos(proc, nomes, function (n) { avisar("Buscando dados analíticos… " + fmtInt(n) + " solicitações", true); });
+      var A = linhasAnaliticas(brutos, nomes, CFG.analiticoIncluiPessoais);
+      var sobre = [
+        ["Dados analíticos - " + proc.nome],
+        ["Solicitações: abertas no período (" + rotuloPeriodo() + ") e todas em andamento" + (temFiltros() ? " · filtros: " + textoFiltros() : "")],
+        ["Exportado por " + usuarioLogado() + " em " + fmtDataHora(new Date()) + " - USO INTERNO"],
+        ["Solicitações: " + A.linhas.length + " · tarefas: " + (A.tarefas.length - 1)],
+        [A.excluidos.length ? "Campos excluídos por conterem dados pessoais ou texto sensível (" + A.excluidos.length + "): " + A.excluidos.join(", ") : "Nenhum campo excluído."],
+        [CFG.analiticoIncluiPessoais ? "Pode conter dados pessoais. Uso interno: não envie para fora da área nem guarde em pasta compartilhada sem controle de acesso." : ""],
+        [brutos.truncado ? "ATENÇÃO: a API atingiu o limite de páginas; podem faltar solicitações." : ""],
+        ["Datas no fuso do navegador. Tempos em dias corridos. Campos de tabela trazem os valores separados por |."]
+      ].filter(function (l) { return l[0]; });
+      await baixarXlsx({ Solicitacoes: [A.cab].concat(A.linhas), Tarefas: A.tarefas, Campos: A.dic, Sobre: sobre }, "Dados analiticos " + proc.nome + " " + hojeISO(), "Solicitacoes", ["Solicitacoes", "Tarefas"]);
+      avisar("Excel analítico gerado: " + fmtInt(A.linhas.length) + " solicitações, " + (A.cab.length - 12) + " campos do formulário.");
+    } catch (e) {
+      avisar("Não consegui gerar o Excel analítico: " + (e.message || e));
+    }
+    S.exportando = false;
+  }
+
+  // ---------- Relatório em PDF no formato de slides (16:9) ----------
+  // Cada slide tem tamanho fixo e conteúdo dividido em partes que cabem nele: nada é cortado entre páginas.
+  function partes(l, n) { var out = []; for (var i = 0; i < l.length; i += n) out.push(l.slice(i, i + n)); return out.length ? out : [[]]; }
+  function htmlRelatorio() {
+    var c = calcular(), a = c.atual, p = c.ant || {}, proc = lista()[S.proc], e = c.estoque;
+    var contexto = proc.nome + " · " + rotuloPeriodo() + (temFiltros() ? " · " + textoFiltros() : "");
+    var slides = [];
+    function slide(titulo, sub, corpo) { slides.push({ t: titulo, s: sub, c: corpo }); }
+    function k(chave, valor, sub, dlt, cor) { return '<div class="k"><small>' + esc(DEF[chave][0]) + '</small><b style="color:' + (cor || "#1d1934") + '">' + valor + "</b><span>" + sub + "</span>" + (dlt || "") + "</div>"; }
+    function barra(v, max, cor) { return '<div class="bar"><i style="width:' + (max ? Math.max(1.5, v / max * 100) : 0) + "%;background:" + cor + '"></i></div>'; }
+
+    // Resumo
+    var subPrazo = c.sla ? "SLA de " + fmtNum(c.sla) + " dias · " + a.baseSla + " concluídas" : "prazo das tarefas · " + a.baseSla + " tarefas";
+    var comp = periodoAnterior() ? (S.periodo === "mes" ? "Comparação com o mês anterior" + (S.ate < fimDoMes(S.de) ? " (mesmos dias)" : "") : "Comparação com o período anterior de mesmo tamanho") : "Sem comparação com o período anterior em períodos acima de 3 meses";
+    slide("Resumo do período", comp,
+      '<div class="lbl">Fluxo do período</div><div class="ks">' +
+      k("entradas", fmtInt(a.entradas), "abertas no período", delta(a.entradas, p.entradas, Math.max(a.entradas, CFG.minAmostra), Math.max(p.entradas || 0, CFG.minAmostra), null, false)) +
+      k("concluidas", fmtInt(a.concluidas), "finalizadas no período", delta(a.concluidas, p.concluidas, Math.max(a.concluidas, CFG.minAmostra), Math.max(p.concluidas || 0, CFG.minAmostra), true, false)) +
+      k("canceladas", fmtInt(a.canceladas), "no período") +
+      k("lead", ind(fmtDur(a.ltMed), a.nLt), "mediana · P85 " + fmtDur(a.ltP85) + " · " + a.nLt + " casos", delta(a.ltMed, p.ltMed, a.nLt, p.nLt || 0, false, false)) +
+      k("prazo", ind(fmtPct(a.noPrazo), a.baseSla), subPrazo, delta(a.noPrazo, p.noPrazo, a.baseSla, p.baseSla || 0, true, true)) +
+      k("retrabalho", ind(fmtPct(a.retrabalho), a.concluidas), "das concluídas", delta(a.retrabalho, p.retrabalho, a.concluidas, p.concluidas || 0, false, true)) +
+      '</div><div class="lbl" style="margin-top:14px">Estoque agora (independe do período)</div><div class="ks">' +
+      k("andamento", fmtInt(e.andamento), "solicitações ativas") +
+      k("vencidas", fmtInt(e.vencidas), "ativas com tarefa vencida", "", e.vencidas ? "#c8302a" : "#1d1934") +
+      k("idade", fmtDur(e.idadeMed), "mediana · mais antiga " + fmtDur(e.idadeMax)) + "</div>");
+
+    // Insights
+    var cores = { alerta: "#c8302a", ok: "#2e8b57", info: "#6a5acd" };
+    if (c.insights.length) partes(c.insights, 5).forEach(function (grupo, i, todos) {
+      slide("Principais pontos" + (todos.length > 1 ? " (" + (i + 1) + "/" + todos.length + ")" : ""), "Gerados por regras sobre os números do relatório; só aparecem com amostra suficiente",
+        '<ul class="ins">' + grupo.map(function (x) { return '<li><i style="background:' + cores[x[0]] + '"></i><span>' + esc(x[1]) + "</span></li>"; }).join("") + "</ul>");
+    });
+
+    // Evolução
+    slide("Entradas, conclusões e estoque", "Barras: eixo da esquerda · linha tracejada: em andamento no fim de cada intervalo (eixo da direita)", '<div class="graf">' + svgSerie(c.serie, 1100, 300) + "</div>");
+
+    // Estoque
+    var maxF = Math.max(1, Math.max.apply(null, c.faixas.map(function (f) { return f.q; })));
+    slide("Estoque agora", fmtInt(e.andamento) + " solicitações em andamento · " + fmtInt(e.vencidas) + " com tarefa vencida",
+      '<div class="cols"><div><div class="lbl">Idade do estoque</div>' + c.faixas.map(function (f, i) {
+        return '<div class="lin"><span style="width:120px">' + f.rot + "</span>" + barra(f.q, maxF, ["#2e8b57", "#e0a800", "#e8743b", "#c8302a"][i]) + '<b class="n">' + fmtInt(f.q) + "</b></div>";
+      }).join("") + '</div><div><div class="lbl">Mais antigas em andamento</div>' + (e.maisAntigas.length ? '<table><thead><tr><th>Nº</th><th>Etapa atual</th><th>Responsável</th><th class="n">Idade</th></tr></thead><tbody>' + e.maisAntigas.map(function (x) {
+        return "<tr><td>#" + esc(x.id) + "</td><td>" + esc(x.etapaAtual) + "</td><td>" + esc(x.responsavel || "") + '</td><td class="n">' + fmtDur(dias(x.inicio, new Date())) + "</td></tr>";
+      }).join("") + "</tbody></table>" : '<p class="sub">Nenhuma solicitação em andamento.</p>') + "</div></div>");
+
+    // Fluxo das etapas (cards)
+    partes(c.etapas, 8).forEach(function (g, i, todos) {
+      var base = i * 8, maxPart = Math.max.apply(null, c.etapas.map(function (x) { return x.part; }).concat([0.0001]));
+      slide("Etapas do fluxo" + (todos.length > 1 ? " (" + (i + 1) + "/" + todos.length + ")" : ""), "Ordem típica das etapas · % do tempo = concluídas no período + tarefas paradas",
+        '<div class="etapas">' + g.map(function (x, j) {
+          return '<div class="et"><small>Etapa ' + (base + j + 1) + "</small><strong>" + esc(x.nome) + '</strong><div class="big">' + fmtInt(x.abertas) + ' <span>paradas agora</span></div>' + (x.vencidas ? '<span class="pill">' + fmtInt(x.vencidas) + " vencidas</span>" : '<span class="pill vazio"></span>') + '<div class="mini"><span>Mediana</span><b>' + ind(fmtDur(x.med), x.concluidas) + '</b></div><div class="mini"><span>% do tempo</span><b>' + fmtPct(x.part) + "</b></div>" + barra(x.part, maxPart, "#e0a800") + "</div>";
+        }).join("") + "</div>");
+    });
+
+    // Gargalos (tabela)
+    var rank = c.etapas.slice().sort(function (x, y) { return y.part - x.part; });
+    partes(rank, 8).forEach(function (g, i, todos) {
+      slide("Gargalos por etapa" + (todos.length > 1 ? " (" + (i + 1) + "/" + todos.length + ")" : ""), "Ordenado pela participação no tempo total",
+        '<table class="grande"><thead><tr><th>Etapa</th><th class="n">Paradas</th><th class="n">Vencidas</th><th class="n">Idade das paradas</th><th class="n">Mediana</th><th class="n">P85</th><th class="n">No prazo</th><th class="n">Retorno</th><th style="width:170px">% do tempo</th></tr></thead><tbody>' + g.map(function (x) {
+          var cor = x.part >= 0.35 ? "#c8302a" : x.part >= 0.2 ? "#e8743b" : "#2e8b57";
+          return "<tr><td>" + esc(x.nome) + '</td><td class="n">' + fmtInt(x.abertas) + '</td><td class="n">' + fmtInt(x.vencidas) + '</td><td class="n">' + fmtDur(x.idadeMed) + '</td><td class="n">' + ind(fmtDur(x.med), x.concluidas) + '</td><td class="n">' + fmtDur(x.p85) + '</td><td class="n">' + ind(fmtPct(x.pctPrazo), x.nPrazo) + '</td><td class="n">' + ind(fmtPct(x.pctRetorno), x.passagens) + '</td><td><div class="lin" style="margin:0">' + barra(x.part, 1, cor) + '<b class="n">' + fmtPct(x.part) + "</b></div></td></tr>";
+        }).join("") + "</tbody></table>");
+    });
+
+    // Resultado + carga
+    var maxR = c.resultados.length ? c.resultados[0].q : 1;
+    slide("Resultado das concluídas e carga por analista", fmtInt(a.concluidas) + " concluídas no período · volume não mede desempenho: compare com o tipo de demanda",
+      '<div class="cols"><div><div class="lbl">Resultado do fluxo</div>' + (c.resultados.length ? c.resultados.slice(0, 8).map(function (r) {
+        return '<div class="lin"><span style="width:190px" class="corta">' + esc(r.valor) + "</span>" + barra(r.q, maxR, "#6a5acd") + '<b class="n">' + fmtInt(r.q) + '</b><span class="n sub" style="width:44px">' + fmtPct(r.pct) + "</span></div>";
+      }).join("") : '<p class="sub">Nenhuma conclusão no período.</p>') + '</div><div><div class="lbl">Carga por analista</div>' + (c.analistas.length ? '<table><thead><tr><th>Analista</th><th class="n">Concl.</th><th class="n">Paradas</th><th class="n">Mediana</th><th class="n">No prazo</th></tr></thead><tbody>' + c.analistas.slice(0, 8).map(function (x) {
+        return "<tr><td>" + esc(x.nome) + '</td><td class="n">' + fmtInt(x.concluidas) + '</td><td class="n">' + fmtInt(x.abertas) + '</td><td class="n">' + ind(fmtDur(x.med), x.concluidas) + '</td><td class="n">' + ind(fmtPct(x.pctPrazo), x.nPrazo) + "</td></tr>";
+      }).join("") + "</tbody></table>" + (c.analistas.length > 8 ? '<p class="sub">+ ' + (c.analistas.length - 8) + ' analistas (lista completa no Excel resumo)</p>' : "") : '<p class="sub">Nenhuma tarefa de analista no período.</p>') + "</div></div>");
+
+    // Assuntos: dois campos por slide
+    var cs = camposDoProcesso(proc.flowId).slice(0, 8);
+    partes(cs, 2).forEach(function (g) {
+      if (!g.length) return;
+      slide("Do que tratam as solicitações", "Entradas no período · lead time mediano das concluídas de cada valor",
+        '<div class="cols">' + g.map(function (f) {
+          var d = distribuicao(f.campo), max = d.length ? d[0].q : 1;
+          return '<div><div class="lbl">' + esc(f.rotulo) + "</div>" + (d.length ? d.slice(0, 8).map(function (x) {
+            return '<div class="lin"><span style="width:170px" class="corta">' + esc(x.valor) + "</span>" + barra(x.q, max, "#e0a800") + '<b class="n">' + fmtInt(x.q) + '</b><span class="n sub" style="width:44px">' + fmtPct(x.pct) + '</span><span class="n sub" style="width:62px">' + ind(fmtDur(x.lead), x.nLead) + "</span></div>";
+          }).join("") + (d.length > 8 ? '<p class="sub">+ ' + (d.length - 8) + " outros valores</p>" : "") : '<p class="sub">Sem entradas no período.</p>') + "</div>";
+        }).join("") + "</div>");
+    });
+    if (c.numericos.length) slide("Campos numéricos", "Entradas no período",
+      '<table class="grande"><thead><tr><th>Campo</th><th class="n">Preenchidos</th><th class="n">Soma</th><th class="n">Média</th><th class="n">Mediana</th></tr></thead><tbody>' + c.numericos.slice(0, 8).map(function (n) {
+        return "<tr><td>" + esc(n.rotulo) + '</td><td class="n">' + fmtInt(n.n) + '</td><td class="n">' + fmtNum(n.soma) + '</td><td class="n">' + fmtNum(n.media) + '</td><td class="n">' + fmtNum(n.med) + "</td></tr>";
+      }).join("") + "</tbody></table>");
+
+    // Definições
+    var defs = Object.keys(DEF).map(function (x) { return "<dt>" + esc(DEF[x][0]) + "</dt><dd>" + esc(DEF[x][1]) + " " + esc(DEF[x][2]) + "</dd>"; });
+    defs.push("<dt>Amostra pequena (*)</dt><dd>Menos de " + CFG.minAmostra + " casos na base do número: indicativo, não conclusão.</dd>");
+    defs.push("<dt>Janela consultada</dt><dd>Solicitações abertas desde " + fmtData(S.janelaDe) + ". Ativas abertas antes disso não aparecem no estoque.</dd>");
+    partes(defs, 8).forEach(function (g, i, todos) { slide("Como ler os indicadores" + (todos.length > 1 ? " (" + (i + 1) + "/" + todos.length + ")" : ""), "Definições e regras de cálculo", '<dl>' + g.join("") + "</dl>"); });
+
+    var total = slides.length + 1, gerado = fmtDataHora(new Date()), quem = usuarioLogado();
+    var rodape = function (n) { return '<div class="rod"><span>' + esc(contexto) + "</span><span>Uso interno · " + n + " / " + total + "</span></div>"; };
+    var capa = '<section class="slide capa"><div class="faixa"></div><img src="' + CFG.asterisco + '" alt="" class="logo-capa"><div class="capa-txt"><div class="lbl">Relatório de analytics de processos</div><h1>' + esc(proc.nome) + '</h1><p class="per">' + esc(rotuloPeriodo()) + (temFiltros() ? " · " + esc(textoFiltros()) : "") + '</p><p class="sub">Gerado em ' + gerado + " por " + esc(quem) + " · dados do Zeev consultados em " + fmtDataHora(S.consultadoEm || new Date()) + '</p></div><div class="assin">Automação de Processos Vitru</div>' + rodape(1) + "</section>";
+    var corpo = slides.map(function (x, i) {
+      return '<section class="slide"><div class="faixa"></div><header><img src="' + CFG.asterisco + '" alt=""><div><h2>' + esc(x.t) + '</h2><p class="sub">' + esc(x.s) + '</p></div></header><div class="conteudo">' + x.c + "</div>" + rodape(i + 2) + "</section>";
+    }).join("");
+    var css = [
+      "@page{size:13.333in 7.5in;margin:0}",
+      "*{box-sizing:border-box;-webkit-print-color-adjust:exact;print-color-adjust:exact}",
+      "html,body{margin:0;padding:0;background:#fff}",
+      "body{font-family:Inter,Segoe UI,system-ui,sans-serif;color:#1d1934}",
+      ".slide{width:13.333in;height:7.5in;padding:.42in .55in .5in;position:relative;overflow:hidden;page-break-after:always;break-after:page;display:flex;flex-direction:column;background:#fff}",
+      ".slide:last-child{page-break-after:auto;break-after:auto}",
+      ".faixa{position:absolute;left:0;top:0;right:0;height:8px;background:linear-gradient(90deg,#1d1934 0 70%,#fec53e 70%)}",
+      "header{display:flex;gap:14px;align-items:center;margin-bottom:18px}",
+      "header img{width:40px;height:40px;object-fit:contain}",
+      "h2{margin:0;font-size:32px;font-weight:700}",
+      ".sub{color:#5f5a78;font-size:15px;margin:2px 0 0}",
+      ".lbl{font-size:12px;text-transform:uppercase;letter-spacing:1px;color:#6a5acd;font-weight:700;margin-bottom:10px}",
+      ".conteudo{flex:1;min-height:0;zoom:1.3}",
+      ".rod{position:absolute;left:.55in;right:.55in;bottom:.2in;display:flex;justify-content:space-between;font-size:12px;color:#8a85a3;border-top:1px solid #e6e3f0;padding-top:6px}",
+      ".ks{display:grid;grid-template-columns:repeat(3,1fr);gap:14px}",
+      ".k{border:1px solid #e6e3f0;border-radius:12px;padding:11px 16px;background:#faf9fd}",
+      ".k small{display:block;font-size:12px;text-transform:uppercase;letter-spacing:.8px;color:#5f5a78}",
+      ".k b{display:block;font-size:30px;line-height:1.1;margin-top:2px}",
+      ".k span{display:block;font-size:13px;color:#5f5a78}",
+      ".va-delta{display:block;margin-top:6px;font-size:12px;color:#5f5a78}.va-delta.bom{color:#2e8b57}.va-delta.ruim{color:#c8302a}",
+      ".va-ind{font-style:normal;opacity:.7}",
+      ".ins{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:12px}",
+      ".ins li{display:flex;gap:14px;align-items:flex-start;font-size:18px;line-height:1.45;padding:12px 16px;border-radius:12px;background:#faf9fd;border:1px solid #e6e3f0}",
+      ".ins i{flex:none;width:12px;height:12px;border-radius:50%;margin-top:8px}",
+      ".graf svg{width:100%;height:auto;max-height:4.9in}",
+      ".graf svg text{fill:#4b4566}.graf svg line{stroke:#e6e3f0}.graf svg polyline{stroke:#1d1934}.graf svg circle{fill:#1d1934}",
+      ".graf .va-sub{font-size:13px;color:#4b4566;margin-top:6px}",
+      ".cols{display:grid;grid-template-columns:1fr 1fr;gap:40px}",
+      ".lin{display:flex;align-items:center;gap:10px;margin:10px 0;font-size:14px}",
+      ".bar{flex:1;height:10px;border-radius:5px;background:#eeecf5}.bar i{display:block;height:10px;border-radius:5px}",
+      ".n{text-align:right;white-space:nowrap;min-width:36px}",
+      ".corta{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;display:inline-block}",
+      "table{width:100%;border-collapse:collapse;font-size:14px}",
+      "th{text-align:left;color:#5f5a78;font-weight:600;font-size:12px;padding:6px;border-bottom:2px solid #e6e3f0}",
+      "td{padding:9px 6px;border-bottom:1px solid #eeecf5;vertical-align:middle}",
+      "table.grande td{font-size:14px}",
+      ".etapas{display:grid;grid-template-columns:repeat(4,1fr);gap:12px}",
+      ".et{border:1px solid #e6e3f0;border-radius:12px;padding:12px;background:#faf9fd;display:flex;flex-direction:column;gap:5px}",
+      ".et small{font-size:11px;color:#5f5a78}",
+      ".et strong{font-size:14px;line-height:1.3;min-height:37px;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}",
+      ".et .big{font-size:28px;font-weight:700;color:#b07d00}.et .big span{font-size:12px;font-weight:400;color:#5f5a78}",
+      ".pill{align-self:flex-start;font-size:11px;font-weight:700;padding:2px 8px;border-radius:999px;background:#c8302a;color:#fff;min-height:19px}.pill.vazio{background:none}",
+      ".mini{display:flex;justify-content:space-between;font-size:12px;color:#5f5a78}.mini b{color:#1d1934}",
+      "dl{margin:0;display:grid;grid-template-columns:170px 1fr;gap:7px 20px;font-size:12px;line-height:1.4}dt{font-weight:700}dd{margin:0;color:#4b4566}",
+      ".capa{background:#1d1934;color:#fff;justify-content:center}",
+      ".capa .faixa{background:#fec53e}",
+      ".logo-capa{position:absolute;right:.8in;top:.8in;width:120px;height:120px;object-fit:contain;opacity:.95}",
+      ".capa h1{font-size:46px;margin:8px 0 10px;max-width:9.5in;line-height:1.15}",
+      ".capa .lbl{color:#fec53e}",
+      ".capa .per{font-size:22px;margin:0 0 18px;color:#e9e5fa}",
+      ".capa .sub{color:#bdb6e0}",
+      ".assin{position:absolute;left:.55in;bottom:.6in;font-size:14px;color:#fec53e;font-weight:600}",
+      ".capa .rod{color:#8f88b8;border-color:rgba(255,255,255,.15)}"
+    ].join("\n");
+    return '<!DOCTYPE html><html lang="pt-BR"><head><meta charset="utf-8"><title>' + esc("Relatório " + proc.nome + " - " + rotuloPeriodo()) + "</title><style>" + css + "</style></head><body>" + capa + corpo + "</body></html>";
+  }
+  function exportarRelatorio() {
+    if (!S.sol.length) return avisar("Não há dados para exportar.");
+    var fr = document.createElement("iframe");
+    fr.setAttribute("aria-hidden", "true");
+    fr.style.cssText = "position:fixed;right:0;bottom:0;width:1px;height:1px;border:0;opacity:0";
+    document.body.appendChild(fr);
+    var d = fr.contentDocument;
+    d.open(); d.write(htmlRelatorio()); d.close();
+    var imgs = Array.prototype.slice.call(d.images);
+    Promise.race([Promise.all(imgs.map(function (im) { return im.complete ? 1 : new Promise(function (ok) { im.onload = im.onerror = ok; }); })), espera(3000)]).then(function () {
+      fr.contentWindow.focus();
+      fr.contentWindow.print();
+      setTimeout(function () { fr.remove(); }, 60000);
+    });
+    avisar("Na janela de impressão, escolha \"Salvar como PDF\".");
+  }
+  // fixo: mantém a mensagem até a próxima (usado no progresso das exportações).
+  function avisar(t, fixo) {
+    S.toast = t; clearTimeout(avisar._t);
+    var el = raiz && raiz.querySelector(".va-toast");
+    if (el) el.textContent = t; else desenhar();
+    if (!fixo) avisar._t = setTimeout(function () { S.toast = ""; desenhar(); }, 4500);
+  }
 
   // ======================= DESENHO =======================
   function estilos() {
@@ -936,8 +1304,8 @@
   }
 
   // Barras 2D (entradas e conclusões, eixo da esquerda) + linha do estoque (eixo da direita).
-  function svgSerie(serie, largura) {
-    var W = largura || 330, H = 140, topo = 20, base = topo + H, esq = 30, dir = 34, area = W - esq - dir, out = "";
+  function svgSerie(serie, largura, altura) {
+    var W = largura || 330, H = altura || 140, topo = 20, base = topo + H, esq = 30, dir = 34, area = W - esq - dir, out = "";
     var maxB = Math.max(1, Math.max.apply(null, serie.map(function (s) { return Math.max(s.ab, s.co); }))) * 1.15;
     var maxW = Math.max(1, Math.max.apply(null, serie.map(function (s) { return s.wip; }))) * 1.15;
     for (var g = 0; g <= 3; g++) {
@@ -1004,6 +1372,7 @@
   }
   // Variação contra o período anterior. sobeBom: true/false/null (neutro). pp: diferença em pontos percentuais.
   function delta(v, vAnt, n, nAnt, sobeBom, pp) {
+    if (!periodoAnterior()) return "";
     var sem = '<span class="va-delta">sem base de comparação</span>';
     if (v == null || vAnt == null || pequena(n) || pequena(nAnt)) return sem;
     var d = pp ? v - vAnt : (vAnt ? (v - vAnt) / vAnt : null);
@@ -1018,12 +1387,14 @@
     if (!raiz) return;
     var proc = lista()[S.proc] || { nome: "—" };
     var opcoes = lista().map(function (p, i) { return '<option value="' + i + '"' + (i === S.proc ? " selected" : "") + ">" + esc(p.nome) + "</option>"; }).join("");
-    var chips = [7, 30, 90].map(function (d) { return '<button class="va-btn' + (d === S.periodo ? " on" : "") + '" data-periodo="' + d + '">' + d + " dias</button>"; }).join("") +
+    var chips = [[7, "7 dias"], [30, "30 dias"], [90, "90 dias"], [365, "12 meses"]].map(function (d) { return '<button class="va-btn' + (d[0] === S.periodo ? " on" : "") + '" data-periodo="' + d[0] + '">' + d[1] + "</button>"; }).join("") +
+      '<select data-acao="mes" aria-label="Mês" style="min-width:0;width:auto' + (S.periodo === "mes" ? ";background:#fec53e;color:#1d1934;border-color:#fec53e" : "") + '"><option value="">Mês…</option>' +
+      opcoesMes().map(function (o) { return '<option value="' + o[0] + '"' + (S.periodo === "mes" && S.mes === o[0] ? " selected" : "") + ">" + o[1] + "</option>"; }).join("") + "</select>" +
       '<button class="va-btn' + (S.periodo === "custom" ? " on" : "") + '" data-acao="personalizado">Personalizado</button>';
     var cab = '<div class="va-cab"><img src="' + CFG.asterisco + '" alt="Vitru" width="36" height="36" style="object-fit:contain"><div style="margin-right:auto"><h1>Analytics de processos</h1><div class="va-sub">Automação de Processos Vitru · dados do Zeev</div></div>' +
       '<label class="va-sub va-noprint" style="display:flex;flex-direction:column;gap:4px;text-transform:uppercase;letter-spacing:.8px;font-size:11px">Processo<select data-acao="processo">' + opcoes + "</select></label>" +
       '<form class="va-noprint" data-acao="codigo" style="display:flex;flex-direction:column;gap:4px;align-self:flex-end"><label for="va-codigo" class="va-sub" style="text-transform:uppercase;letter-spacing:.8px;font-size:11px">Código</label><div style="display:flex;gap:6px"><input id="va-codigo" name="codigo" inputmode="numeric" pattern="[0-9]*" placeholder="Ex.: 106" style="width:90px;height:40px;padding:0 10px;border-radius:10px;border:1px solid rgba(254,197,62,.45);background:#241f42;color:#fff;font:600 13px Inter,Segoe UI,sans-serif"><button class="va-btn" type="submit">Abrir</button></div></form>' +
-      '<div class="va-noprint" style="display:flex;gap:8px;align-self:flex-end"><button class="va-btn out" data-acao="excel">Dados em Excel</button><button class="va-btn pri" data-acao="pdf">Gráficos em PDF</button><button class="va-btn" data-acao="fechar" aria-label="Fechar painel">✕</button></div></div>';
+      '<div class="va-noprint" style="display:flex;gap:8px;align-self:flex-end"><button class="va-btn out" data-acao="excel" title="Indicadores, etapas, analistas e assuntos já calculados">Excel resumo</button><button class="va-btn out" data-acao="excel-analitico" title="Uma linha por solicitação, com todos os campos do formulário e o status">Excel analítico</button><button class="va-btn pri" data-acao="pdf" title="Relatório em formato de apresentação (16:9)">Relatório em PDF</button><button class="va-btn" data-acao="fechar" aria-label="Fechar painel">✕</button></div></div>';
     var status = '<div class="va-print-cab"></div><div class="va-status"><span class="va-tag">Teste · v' + CFG.versao + (ehAdmin() ? " · admin" : "") + "</span>" +
       (S.consultadoEm ? "<span>Dados consultados em " + fmtDataHora(S.consultadoEm) + "</span><span>" + fmtInt(S.sol.length) + " solicitações abertas desde " + fmtData(S.janelaDe) + "</span>" + (ehAdmin() ? "<span>Fonte: " + esc(S.fonte) + "</span>" : "") : "") +
       '<button class="va-btn va-noprint mini" data-acao="recarregar">Atualizar</button></div>';
@@ -1056,7 +1427,7 @@
       tile("prazo", ind(fmtPct(a.noPrazo), a.baseSla), subPrazo, delta(a.noPrazo, p.noPrazo, a.baseSla, p.baseSla || 0, true, true)) +
       tile("retrabalho", ind(fmtPct(a.retrabalho), a.concluidas), "das concluídas", delta(a.retrabalho, p.retrabalho, a.concluidas, p.concluidas || 0, false, true)) +
       "</div>";
-    var secFluxo = '<section class="va-card"><div class="va-sec">Fluxo do período · ' + esc(desc) + "</div>" + tilesFluxo +
+    var secFluxo = '<section class="va-card"><div class="va-sec">Fluxo do período · ' + esc(desc) + (periodoAnterior() ? (S.periodo === "mes" ? ' <span style="text-transform:none;letter-spacing:0;color:#bdb6e0;font-weight:400">· comparado com o mês anterior' + (S.ate < fimDoMes(S.de) ? " (mesmos dias)" : "") + "</span>" : "") : ' <span style="text-transform:none;letter-spacing:0;color:#bdb6e0;font-weight:400">· sem comparação com o período anterior em períodos acima de 3 meses</span>') + "</div>" + tilesFluxo +
       '<div style="margin-top:14px">' + svgSerie(c.serie, 1000) + "</div></section>";
 
     // Estoque agora
@@ -1236,7 +1607,8 @@
       var a = b.dataset.acao;
       if (a === "fechar") fechar();
       else if (a === "excel") exportarExcel();
-      else if (a === "pdf") exportarPdf();
+      else if (a === "pdf") exportarRelatorio();
+      else if (a === "excel-analitico") exportarAnalitico();
       else if (a === "recarregar") carregar(true);
       else if (a === "limpar-filtro") { S.filtros = {}; S.linhas = [""]; S.etapaSel = null; S.pag = 0; desenhar(); }
       else if (a === "adicionar-linha") { S.linhas.push(""); desenhar(); }
@@ -1261,6 +1633,7 @@
         if (c2) { if (ev.target.value) S.filtros[c2] = ev.target.value; else delete S.filtros[c2]; }
         S.etapaSel = null; S.pag = 0; desenhar(); return;
       }
+      if (ev.target.dataset.acao === "mes") { if (ev.target.value) { definirMes(ev.target.value); S.datasAbertas = false; S.etapaSel = null; aplicarPeriodo(); } return; }
       if (ev.target.dataset.acao === "ordem") { S.ordem = ev.target.value; S.pag = 0; desenhar(); return; }
       if (ev.target.dataset.acao === "processo") { S.proc = +ev.target.value; marcarEndereco(lista()[S.proc].flowId); carregar(); }
     });
@@ -1275,6 +1648,7 @@
         if (!d1 || !d2) return avisar("Preencha as duas datas.");
         var de = new Date(d1 + "T00:00:00"), ate = new Date(d2 + "T23:59:59");
         if (de > ate) return avisar("A data inicial é depois da final.");
+        if (ate - de > CFG.maxDiasPeriodo * DIA) return avisar("O período pode ter no máximo 1 ano.");
         S.periodo = "custom"; S.de = de; S.ate = ate; S.etapaSel = null;
         aplicarPeriodo();
         return;
@@ -1342,5 +1716,5 @@
   if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", verificar); else verificar();
 
   // Para testes no console: window.VitruAnalytics.cfg.processos = [...]; window.VitruAnalytics.abrir();
-  window.VitruAnalytics = { cfg: CFG, campos: CAMPOS, abrir: abrir, fechar: fechar, recarregar: carregar, calcular: calcular, linhasExport: linhasExport };
+  window.VitruAnalytics = { cfg: CFG, campos: CAMPOS, abrir: abrir, fechar: fechar, recarregar: carregar, calcular: calcular, linhasExport: linhasExport, htmlRelatorio: htmlRelatorio, linhasAnaliticas: linhasAnaliticas };
 })();
