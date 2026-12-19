@@ -1,4 +1,4 @@
-// Painel de analytics de processos no Zeev (v0.9 - teste em homologação)
+// Painel de analytics de processos no Zeev (v0.10 - teste em homologação)
 // Automação de Processos Vitru
 // Abre em qualquer tela do Zeev pelo endereço com #analytics, por exemplo:
 //   https://hmlvitru.zeev.it/my/services#analytics
@@ -8,11 +8,24 @@
 //   https://hmlvitru.zeev.it/my/services#analytics=106&admin
 //   (o modo admin só organiza a tela; não é controle de acesso)
 // Carregar no Código customizado:
-//   <script src="https://agentelabsvitru-lang.github.io/login_zeev_vd_hml/painel-analytics.js?v=9" defer></script>
+//   <script src="https://agentelabsvitru-lang.github.io/login_zeev_vd_hml/painel-analytics.js?v=10" defer></script>
 //
 // SEGURANÇA: este arquivo é público (GitHub Pages). Nunca coloque token aqui.
 // Nesta versão de teste, a API é chamada com a sessão de quem está logado,
 // então cada pessoa vê só o que o Zeev já permite que ela veja.
+//
+// O QUE MUDOU NA v0.10 (a partir dos painéis de Falhas, Assinador Digital e Alteração de Acesso)
+// - Etapas do solicitante (complementar, validar, avaliar) detectadas pelo executor = solicitante: marcadas
+//   no fluxo, fora da carga por analista, e o lead time ganha a versão "com a equipe".
+// - Fila de grupo: tarefa aberta com vários responsáveis não é atribuída à primeira pessoa da lista.
+// - Paradas e vencidas por etapa contam solicitações, não tarefas.
+// - Retorno = voltar a uma etapa depois de passar por outra (A → B → A); encaminhamento A → A não conta.
+// - Avaliação do atendimento: média (nota 1–5 ou rótulo convertido), respostas, taxa de resposta,
+//   distribuição e "Nota média" por valor em "Do que tratam as solicitações".
+// - Campos: e-mail, CPF e telefone nos valores ficam fora; números só viram soma/média quando o nome indica
+//   medida (nota, quantidade, valor...); códigos e IDs viram categoria; texto livre sai.
+// - "Estoque" virou "Em aberto agora"; processo novo não é comparado com período sem dados; pico diário.
+// - Resultado do fluxo some quando todas as concluídas têm o mesmo resultado.
 //
 // O QUE MUDOU NA v0.9
 // - Tema claro e escuro: segue o sistema/navegador por padrão; o usuário pode fixar no seletor "Tema"
@@ -56,7 +69,7 @@
 
   // ======================= CONFIGURAÇÃO =======================
   var CFG = {
-    versao: "0.9-teste",
+    versao: "0.10-teste",
     gatilho: "#analytics",
     // Processos que já aparecem no seletor. Outros podem ser abertos pelo campo "Código"
     // ou pelo endereço #analytics=CODIGO, e ficam guardados neste navegador.
@@ -86,6 +99,13 @@
     etapasForaDaCarga: ["Solicitação"],
     // Etapas automáticas ou de sistema: não entram no fluxo, nos gargalos nem na carga.
     etapasSistema: ["Zeev"],
+    // Etapas executadas pelo próprio solicitante (complementar, validar, avaliar). O painel também as detecta
+    // sozinho: etapa em que 60% ou mais das tarefas foram feitas por quem abriu a solicitação.
+    etapasSolicitante: [],
+    // Avaliação do atendimento: escala dos rótulos, usada quando não houver o campo numérico (nota 1 a 5).
+    escalaAvaliacao: { "muito ruim": 1, "péssimo": 1, "pessimo": 1, "ruim": 2, "regular": 3, "razoável": 3, "razoavel": 3, "bom": 4, "muito bom": 4, "ótimo": 5, "otimo": 5, "excelente": 5 },
+    // Campos numéricos que viram medida (soma e média). Outros números (códigos, IDs) não são somados.
+    camposMetrica: /nota|quantidade|^qtd|quant[A-Z]|valor|total|horas|minutos|dias|pontua|score|percent|peso|preco|custo/i,
     // Contas técnicas (integração, robôs, usuário do painel): saem do ranking e aparecem agrupadas.
     contasTecnicas: /integra[cç][aã]o|analytics|\bbot\b|rob[oô]|\bsistema\b/i,
     // Nome do grupo que verá o painel na versão final (seguido do nome do processo).
@@ -133,6 +153,7 @@
   // Onde procurar cada informação na resposta (o primeiro caminho que existir é usado).
   var CAMPOS = {
     id: ["id", "instanceId"],
+    solicitante: ["requester.name", "requesterName"],
     processo: ["flow.name", "flowName", "requestName"],
     inicio: ["startDateTime", "startDate"],
     fim: ["endDateTime", "endDate"],
@@ -159,10 +180,13 @@
     lead: ["Lead time", "Tempo da abertura à conclusão das solicitações concluídas no período.", "Mediana e P85 de (endDateTime − startDateTime), em dias corridos. P85: 85% concluíram em até esse tempo."],
     prazo: ["No prazo", "Com SLA do processo: % das concluídas no período com lead time ≤ SLA. Sem SLA: % das tarefas concluídas no período dentro do prazo da tarefa.", "Base indicada no próprio card."],
     retrabalho: ["Com retorno", "% das solicitações concluídas no período que passaram mais de uma vez pela mesma etapa.", "Tarefas da mesma etapa iniciadas com mais de 1 minuto de diferença contam como retorno; tarefas paralelas não contam."],
+    leadEquipe: ["Lead time com a equipe", "Lead time sem o tempo passado em etapas do solicitante (complementar, validar, avaliar).", "Mediana de (lead time − permanência nas etapas do solicitante) das concluídas no período."],
+    avaliacao: ["Avaliação", "Nota média dada pelos solicitantes às solicitações concluídas no período.", "Média do campo de nota (ou do rótulo convertido pela escala: Muito ruim = 1 … Ótimo = 5). Taxa de resposta = avaliadas ÷ concluídas."],
     andamento: ["Em andamento", "Solicitações ativas agora, independentemente do período.", "Só enxerga solicitações abertas a partir do início da janela consultada (ver aviso no topo)."],
     vencidas: ["Com tarefa vencida", "Solicitações ativas com pelo menos uma tarefa aberta e prazo vencido.", "Prazo da tarefa (expectedEndDateTime) anterior a agora."],
-    idade: ["Idade do estoque", "Há quanto tempo as solicitações ativas foram abertas.", "Mediana de (agora − startDateTime) das ativas."],
+    idade: ["Tempo em aberto", "Há quanto tempo as solicitações ativas foram abertas.", "Mediana de (agora − startDateTime) das ativas."],
     etapaTempo: ["Tempo na etapa", "Permanência das tarefas da etapa concluídas no período.", "Mediana e P85 de (fim − início) da tarefa. É permanência, não tempo de execução: a API não informa quando o analista começou a trabalhar."],
+    etapaSol: ["Etapa do solicitante", "Etapa executada por quem abriu a solicitação (complementar, validar, avaliar). Tempo aqui é espera pelo solicitante, não trabalho da equipe.", "Detectada quando 60% ou mais das tarefas da etapa foram feitas pelo solicitante, ou configurada em CFG.etapasSolicitante."],
     etapaPart: ["% do tempo", "Participação da etapa no tempo total gasto nas etapas.", "Soma da permanência das tarefas concluídas no período + idade das tarefas abertas, dividida pelo total de todas as etapas."],
     etapaRetorno: ["Retorno", "% das passagens pela etapa no período que foram retornos.", "Passagens = tarefas da etapa iniciadas no período."]
   };
@@ -201,6 +225,8 @@
     return s[b + 1] === undefined ? s[b] : s[b] + (s[b + 1] - s[b]) * (p - b);
   }
   function pequena(n) { return n < CFG.minAmostra; }
+  function semAcento(x) { return String(x || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().replace(/\s+/g, " ").trim(); }
+  function mesmoNome(a, b) { return semAcento(a) === semAcento(b); }
   function nomeEtapa(n) {
     n = String(n || "Sem nome");
     var p = n.indexOf(" - ");
@@ -233,6 +259,7 @@
     camposNum: {},
     descobertos: {},
     grade: {},
+    aval: {},
     modo: "2d",
     busca: "",
     ordem: "idade",
@@ -375,32 +402,36 @@
       var ativo = pega(i, CAMPOS.ativo);
       if (ativo === null) ativo = !fim;
       var resOrig = String(pega(i, CAMPOS.resultado) || "").trim();
+      var solicitante = nomeExecutor(pega(i, CAMPOS.solicitante));
       var res = resOrig.toLowerCase();
       var tarefas = (pega(i, CAMPOS.tarefas) || []).map(function (t) {
         var ti = data(pega(t, CAMPOS.tInicio)), tf = data(pega(t, CAMPOS.tFim)), tp = data(pega(t, CAMPOS.tPrazo));
         var noPrazo = pega(t, CAMPOS.tNoPrazo);
         var atrasada = !tf ? (tp ? agora > tp : noPrazo === false) : (typeof noPrazo === "boolean" ? !noPrazo : (tp ? tf > tp : false));
-        var exec = nomeExecutor(pega(t, CAMPOS.tExecutor));
+        var exec = nomeExecutor(pega(t, CAMPOS.tExecutor)), fila = 0;
         if (!exec && !tf) {
+          // Tarefa aberta com mais de um responsável = fila de grupo, ainda sem dono.
           var resp = pega(t, CAMPOS.tResponsaveis);
-          if (Array.isArray(resp) && resp.length) exec = nomeExecutor(resp[0]);
+          if (Array.isArray(resp) && resp.length === 1) exec = nomeExecutor(resp[0]);
+          else if (Array.isArray(resp) && resp.length > 1) fila = resp.length;
         }
         var etapa = nomeEtapa(pega(t, CAMPOS.tNome));
         return {
-          etapa: etapa, inicio: ti, fim: tf, prazo: tp, atrasada: atrasada, executor: exec, aberta: !tf,
+          etapa: etapa, inicio: ti, fim: tf, prazo: tp, atrasada: atrasada, executor: exec, aberta: !tf, fila: fila,
           sistema: CFG.etapasSistema.indexOf(etapa) > -1,
           tecnico: !!exec && CFG.contasTecnicas.test(exec),
+          porSolicitante: !!exec && !!solicitante && mesmoNome(exec, solicitante),
           retorno: false
         };
       }).sort(function (a, b) { return (a.inicio || 0) - (b.inicio || 0); });
-      // Retorno: a mesma etapa de novo na solicitação. Tarefas paralelas (iniciadas juntas) não contam.
-      var vezes = {}, ultimo = {}, retornos = 0;
+      // Retorno: a solicitação volta a uma etapa depois de passar por outra (A → B → A).
+      // A mesma etapa repetida em seguida (A → A: encaminhamento, troca de responsável) e tarefas
+      // paralelas não contam como retorno.
+      var vistas = {}, anterior = null, retornos = 0;
       tarefas.forEach(function (t) {
         if (t.sistema) return;
-        var paralela = t.inicio && ultimo[t.etapa] && (t.inicio - ultimo[t.etapa]) < 60000;
-        if (vezes[t.etapa] && !paralela) { t.retorno = true; retornos++; }
-        vezes[t.etapa] = (vezes[t.etapa] || 0) + 1;
-        if (t.inicio) ultimo[t.etapa] = t.inicio;
+        if (vistas[t.etapa] && anterior !== t.etapa) { t.retorno = true; retornos++; }
+        vistas[t.etapa] = 1; anterior = t.etapa;
       });
       var abertas = tarefas.filter(function (t) { return t.aberta && !t.sistema; });
       var atual = abertas.length ? abertas[abertas.length - 1] : null;
@@ -420,6 +451,7 @@
       return {
         id: pega(i, CAMPOS.id),
         link: pega(i, CAMPOS.link),
+        solicitante: solicitante,
         inicio: ini,
         fim: fim,
         ativo: !!ativo,
@@ -429,7 +461,7 @@
         retornos: retornos,
         etapaAtual: atual ? atual.etapa : (ativo ? "—" : (cancelada ? "Cancelada" : "Concluída")),
         tarefaAtual: atual,
-        responsavel: atual ? atual.executor : null,
+        responsavel: atual ? (atual.porSolicitante ? "Solicitante" : atual.fila ? "Fila do grupo (" + atual.fila + ")" : atual.executor) : null,
         atrasada: abertas.some(function (t) { return t.atrasada; }),
         campos: campos
       };
@@ -450,9 +482,9 @@
   }
   function camposNumericos(flowId) { return S.camposNum[flowId] || []; }
   function modoAutomatico(flowId) { return !camposManuais(flowId); }
-  var ACENTOS = { solicitacao: "solicitação", descricao: "descrição", observacao: "observação", beneficio: "benefício", area: "área", duvida: "dúvida", codigo: "código", numero: "número", necessario: "necessário", alteracao: "alteração", inclusao: "inclusão", exclusao: "exclusão", operacao: "operação", aprovacao: "aprovação", aprovada: "aprovada", servico: "serviço", periodo: "período", acao: "ação", gestao: "gestão", situacao: "situação", avaliacao: "avaliação", ia: "IA", epi: "EPI", sesmt: "SESMT", asua: "a sua", polo: "polo", historico: "histórico", concurso: "concurso" };
+  var ACENTOS = { solicitacao: "solicitação", descricao: "descrição", observacao: "observação", beneficio: "benefício", area: "área", duvida: "dúvida", codigo: "código", numero: "número", necessario: "necessário", alteracao: "alteração", inclusao: "inclusão", exclusao: "exclusão", operacao: "operação", aprovacao: "aprovação", aprovada: "aprovada", servico: "serviço", periodo: "período", acao: "ação", gestao: "gestão", situacao: "situação", avaliacao: "avaliação", ia: "IA", epi: "EPI", voce: "você", usuario: "usuário", funcao: "função", integracao: "integração", validacao: "validação", responsavel: "responsável", analise: "análise", tecnico: "técnico", gerencia: "gerência", sesmt: "SESMT", asua: "a sua", polo: "polo", historico: "histórico", concurso: "concurso" };
   function rotuloAuto(nome) {
-    var t = nome.replace(/([a-z0-9])([A-Z])/g, "$1 $2").replace(/_/g, " ").toLowerCase().split(" ").map(function (w) { return ACENTOS[w] || w; }).join(" ");
+    var t = nome.replace(/([a-z0-9])([A-Z])/g, "$1 $2").replace(/([A-Z])([A-Z][a-z])/g, "$1 $2").replace(/_/g, " ").toLowerCase().split(" ").map(function (w) { return ACENTOS[w] || w; }).join(" ");
     return t.charAt(0).toUpperCase() + t.slice(1);
   }
   // Lê os nomes dos campos no formulário de uma solicitação (página de detalhe do próprio Zeev).
@@ -482,9 +514,12 @@
     try { localStorage.setItem(chave, JSON.stringify({ em: Date.now(), campos: nomes, grade: grade })); } catch (e) {}
     return nomes;
   }
+  var RX_PESSOAL = /^[^\s@]+@[^\s@]+\.[^\s@]+$|^\d{3}\.?\d{3}\.?\d{3}-?\d{2}$|^\(?\d{2}\)?\s?9?\d{4}-?\d{4}$/;
   function tipoValores(nome, vals) {
+    // E-mail, CPF ou telefone nos valores: dado pessoal, nunca vira categoria.
+    if (vals.filter(function (v) { return RX_PESSOAL.test(v); }).length >= vals.length * 0.5) return "pessoal";
     var num = vals.every(function (v) { return /^-?\d+([.,]\d+)?$/.test(v); });
-    if (num) return CFG.camposCodigo.test(nome) ? "cat" : "num";
+    if (num) return CFG.camposCodigo.test(nome) || !CFG.camposMetrica.test(nome) ? "cat" : "num";
     if (vals.every(function (v) { return /^\d{4}-\d{2}-\d{2}|^\d{2}\/\d{2}\/\d{4}/.test(v); })) return "data";
     return "cat";
   }
@@ -500,7 +535,7 @@
       if (!vals.length) { if (!auto) cat.push(c); return; }
       var tipo = tipoValores(n, vals);
       if (tipo === "num") { num.push(c); return; }
-      if (tipo === "data") return;
+      if (tipo === "data" || tipo === "pessoal") return;
       if (!auto) { cat.push(c); return; }
       var cont = {}, tam = 0;
       vals.forEach(function (v) { cont[v] = 1; tam += v.length; });
@@ -508,9 +543,32 @@
       if (dist < 2 || dist > CFG.maxValoresCategoria) return;
       if (tam / vals.length > 60) return;
       if (dist === vals.length && vals.length >= 8) return;
+      if (vals.length >= 5 && dist / vals.length > 0.6) return; // quase todos diferentes: texto livre ou identificador
       cat.push(c);
     });
     return { cat: cat, num: num };
+  }
+  // Avaliação do atendimento: campo numérico (nota) ou, na falta dele, rótulo convertido pela escala.
+  function detectarAvaliacao(nomes, sol) {
+    var nota = null, rotulo = null, max = 5;
+    nomes.forEach(function (n) {
+      if (nota || !/nota|avalia|satisf|csat/i.test(n) || S.grade[n]) return;
+      var v = sol.map(function (s) { return numero(valorCampo(s, n)); }).filter(function (x) { return x != null; });
+      if (v.length && v.every(function (x) { return x >= 0 && x <= 10; })) { nota = n; max = Math.max.apply(null, v) > 5 ? 10 : 5; }
+    });
+    nomes.forEach(function (n) {
+      if (rotulo || !/avalia|satisf/i.test(n) || n === nota) return;
+      var v = sol.map(function (s) { return semAcento(valorCampo(s, n)); }).filter(Boolean);
+      if (v.length && v.filter(function (x) { return CFG.escalaAvaliacao[x] != null; }).length >= v.length * 0.8) rotulo = n;
+    });
+    return nota || rotulo ? { nota: nota, rotulo: rotulo, max: nota ? max : 5 } : null;
+  }
+  function notaDe(s) {
+    var av = S.aval[lista()[S.proc].flowId];
+    if (!av) return null;
+    if (av.nota) { var x = numero(valorCampo(s, av.nota)); if (x != null) return x; }
+    if (av.rotulo) { var r = CFG.escalaAvaliacao[semAcento(valorCampo(s, av.rotulo))]; if (r != null) return r; }
+    return null;
   }
   function valorCampo(s, campo) {
     var v = s.campos[campo];
@@ -590,25 +648,49 @@
     var m = {};
     base.forEach(function (s) {
       var v = valorCampo(s, campo) || "Não informado";
-      var d = m[v] || (m[v] = { valor: v, q: 0, lts: [], atraso: 0 });
+      var d = m[v] || (m[v] = { valor: v, q: 0, lts: [], atraso: 0, notas: [] });
       d.q++;
+      var nt = notaDe(s); if (nt != null) d.notas.push(nt);
       if (s.atrasada) d.atraso++;
       if (!s.ativo && !s.cancelada && s.inicio && s.fim) d.lts.push(dias(s.inicio, s.fim));
     });
     return Object.keys(m).map(function (k) {
       var d = m[k];
-      return { valor: d.valor, q: d.q, pct: base.length ? d.q / base.length : 0, lead: quantil(d.lts, 0.5), nLead: d.lts.length, pctAtraso: d.q ? d.atraso / d.q : 0 };
-    }).sort(function (a, b) { return b.q - a.q; });
+      return { valor: d.valor, q: d.q, pct: base.length ? d.q / base.length : 0, lead: quantil(d.lts, 0.5), nLead: d.lts.length, pctAtraso: d.q ? d.atraso / d.q : 0, nota: media(d.notas), nNota: d.notas.length };
+    }).sort(function (a, b) {
+      // O próprio campo de avaliação fica na ordem da escala (melhor primeiro).
+      var av = S.aval[lista()[S.proc].flowId];
+      if (av && campo === av.rotulo) return (CFG.escalaAvaliacao[semAcento(b.valor)] || 0) - (CFG.escalaAvaliacao[semAcento(a.valor)] || 0);
+      return b.q - a.q;
+    });
   }
 
   // ======================= CÁLCULOS =======================
+  function plural(n, um, varios) { return fmtInt(n) + " " + (n === 1 ? um : varios); }
   function calcular() {
-    var agora = new Date(), de = S.de, ate = S.ate, dur = ate - de, H = CFG.historicoDias * DIA;
+    var agora = new Date(), de = S.de, ate = S.ate, H = CFG.historicoDias * DIA;
     var pa = periodoAnterior();
-    var todos = filtrados(), sla = slaDias(), flow = lista()[S.proc].flowId;
+    var todos = filtrados(), sla = slaDias(), flow = lista()[S.proc].flowId, av = S.aval[flow];
 
-    // Fluxo de um intervalo. Só entram solicitações abertas até H dias antes do intervalo,
-    // para o período atual e o anterior serem comparáveis.
+    // Papel de cada etapa: do solicitante quando ele mesmo executa a maior parte das tarefas.
+    var papel = {};
+    S.sol.forEach(function (s) {
+      s.tarefas.forEach(function (t) {
+        if (t.sistema || !t.executor) return;
+        var p = papel[t.etapa] || (papel[t.etapa] = { sol: 0, tot: 0 });
+        p.tot++; if (t.porSolicitante) p.sol++;
+      });
+    });
+    function ehSol(n) { var p = papel[n]; return CFG.etapasSolicitante.indexOf(n) > -1 || (!!p && p.tot >= 3 && p.sol / p.tot >= 0.6); }
+    // Tempo da solicitação passado em etapas do solicitante (para separar o tempo com a equipe).
+    function tempoSol(s) {
+      return soma(s.tarefas.filter(function (t) { return !t.sistema && ehSol(t.etapa) && t.inicio; }).map(function (t) { return dias(t.inicio, t.fim || agora); }));
+    }
+
+    // Processo novo: sem solicitações no período anterior inteiro, não há comparação justa.
+    var primeira = S.sol.reduce(function (m, s) { return s.inicio && (!m || s.inicio < m) ? s.inicio : m; }, null);
+    S.semAnt = !!(pa && primeira && primeira > new Date(pa.de.getTime() + DIA));
+
     function fluxo(a, b) {
       var piso = new Date(a.getTime() - H);
       var pool = todos.filter(function (s) { return s.inicio && s.inicio >= piso; });
@@ -616,29 +698,34 @@
       var concl = pool.filter(function (s) { return !s.ativo && !s.cancelada && entre(s.fim, a, b); });
       var canc = pool.filter(function (s) { return s.cancelada && entre(s.fim, a, b); });
       var lt = concl.map(function (s) { return dias(s.inicio, s.fim); });
-      var noPrazo = null, base = 0, ok = 0;
+      var ltEq = concl.map(function (s) { return Math.max(0, dias(s.inicio, s.fim) - tempoSol(s)); });
+      var base = 0, ok = 0;
       if (sla) { base = lt.length; ok = lt.filter(function (x) { return x <= sla; }).length; }
       else pool.forEach(function (s) { s.tarefas.forEach(function (t) { if (!t.aberta && !t.sistema && t.prazo && entre(t.fim, a, b)) { base++; if (!t.atrasada) ok++; } }); });
-      noPrazo = base ? ok / base : null;
+      var notas = concl.map(notaDe).filter(function (x) { return x != null; });
       return {
         ent: ent, concl: concl, pool: pool,
         entradas: ent.length, concluidas: concl.length, canceladas: canc.length,
-        nLt: lt.length, ltMed: quantil(lt, 0.5), ltP85: quantil(lt, 0.85),
-        noPrazo: noPrazo, baseSla: base,
-        retrabalho: concl.length ? concl.filter(function (s) { return s.retornos > 0; }).length / concl.length : null
+        nLt: lt.length, ltMed: quantil(lt, 0.5), ltP85: quantil(lt, 0.85), ltEqMed: quantil(ltEq, 0.5),
+        noPrazo: base ? ok / base : null, baseSla: base,
+        retrabalho: concl.length ? concl.filter(function (s) { return s.retornos > 0; }).length / concl.length : null,
+        notas: notas, notaMed: media(notas), taxaResp: concl.length ? notas.length / concl.length : null,
+        pctBom: notas.length ? notas.filter(function (x) { return x >= 0.8 * (av ? av.max : 5); }).length / notas.length : null
       };
     }
     var atual = fluxo(de, ate);
-    var ant = pa && S.janelaDe && new Date(pa.de.getTime() - H) >= new Date(S.janelaDe.getTime() - 1000) ? fluxo(pa.de, pa.ate) : null;
+    var ant = !S.semAnt && pa && S.janelaDe && new Date(pa.de.getTime() - H) >= new Date(S.janelaDe.getTime() - 1000) ? fluxo(pa.de, pa.ate) : null;
 
-    // Estoque agora (ignora o período; respeita os filtros de campo)
+    // Em aberto agora (ignora o período; respeita os filtros de campo)
     var abertas = todos.filter(function (s) { return s.ativo; });
     var idades = abertas.filter(function (s) { return s.inicio; }).map(function (s) { return dias(s.inicio, agora); });
-    var estoque = {
+    var aguardandoSol = abertas.filter(function (s) { return s.tarefaAtual && ehSol(s.tarefaAtual.etapa); });
+    var aberto = {
       andamento: abertas.length,
       vencidas: abertas.filter(function (s) { return s.atrasada; }).length,
       idadeMed: quantil(idades, 0.5),
       idadeMax: idades.length ? Math.max.apply(null, idades) : null,
+      comSolicitante: aguardandoSol.length,
       maisAntigas: abertas.filter(function (s) { return s.inicio; }).sort(function (a, b) { return a.inicio - b.inicio; }).slice(0, 5),
       acimaP85: atual.nLt >= CFG.minAmostra ? idades.filter(function (x) { return x > atual.ltP85; }).length : null
     };
@@ -646,24 +733,27 @@
       return { rot: f[0], q: idades.filter(function (d) { return d > f[1] && d <= f[2]; }).length };
     });
 
-    // Etapas
+    // Etapas: paradas e vencidas contam solicitações (não tarefas); fila de grupo e solicitante separados.
     var mapa = {}, ordem = [];
     function reg(nome) {
-      if (!mapa[nome]) { mapa[nome] = { pos: [], dur: [], comPrazo: 0, noPrazo: 0, abertas: 0, vencidas: 0, idades: [], passagens: 0, retornos: 0, resp: {} }; ordem.push(nome); }
+      if (!mapa[nome]) { mapa[nome] = { pos: [], dur: [], comPrazo: 0, noPrazo: 0, abertas: {}, vencidas: {}, idades: [], passagens: 0, retornos: 0, resp: {}, fila: 0 }; ordem.push(nome); }
       return mapa[nome];
     }
     var pisoP = new Date(de.getTime() - H);
     todos.forEach(function (s) {
+      var vistaAberta = {};
       s.tarefas.forEach(function (t) {
         if (t.sistema) return;
         var e = reg(t.etapa);
         if (t.inicio && s.inicio) e.pos.push(t.inicio - s.inicio);
         if (t.aberta) {
           if (!s.ativo) return;
-          e.abertas++;
-          if (t.atrasada) e.vencidas++;
-          if (t.inicio) e.idades.push(dias(t.inicio, agora));
-          if (t.executor && !t.tecnico) e.resp[t.executor] = (e.resp[t.executor] || 0) + 1;
+          e.abertas[s.id] = 1;
+          if (t.atrasada) e.vencidas[s.id] = 1;
+          if (t.inicio && !vistaAberta[t.etapa]) { e.idades.push(dias(t.inicio, agora)); vistaAberta[t.etapa] = 1; }
+          var quem = t.porSolicitante || ehSol(t.etapa) ? "Solicitante" : t.fila ? "Fila do grupo" : t.executor && !t.tecnico ? t.executor : null;
+          if (t.fila) e.fila++;
+          if (quem) e.resp[quem] = (e.resp[quem] || 0) + 1;
         } else if (entre(t.fim, de, ate) && s.inicio && s.inicio >= pisoP) {
           if (t.inicio) e.dur.push(dias(t.inicio, t.fim));
           if (t.prazo) { e.comPrazo++; if (!t.atrasada) e.noPrazo++; }
@@ -672,11 +762,11 @@
       });
     });
     var etapas = ordem.map(function (k) {
-      var e = mapa[k];
+      var e = mapa[k], nAb = Object.keys(e.abertas).length;
       var respTop = Object.keys(e.resp).sort(function (a, b) { return e.resp[b] - e.resp[a]; })[0] || null;
       return {
-        nome: k, pos: quantil(e.pos, 0.5) || 0,
-        abertas: e.abertas, vencidas: e.vencidas, idadeMed: quantil(e.idades, 0.5),
+        nome: k, pos: quantil(e.pos, 0.5) || 0, solicitante: ehSol(k),
+        abertas: nAb, vencidas: Object.keys(e.vencidas).length, idadeMed: quantil(e.idades, 0.5), fila: e.fila,
         concluidas: e.dur.length, med: quantil(e.dur, 0.5), p85: quantil(e.dur, 0.85),
         pctPrazo: e.comPrazo ? e.noPrazo / e.comPrazo : null, nPrazo: e.comPrazo,
         passagens: e.passagens, pctRetorno: e.passagens ? e.retornos / e.passagens : null,
@@ -685,15 +775,18 @@
     }).filter(function (e) { return e.abertas || e.concluidas || e.passagens; })
       .sort(function (a, b) { return a.pos - b.pos; });
     var tempoTot = soma(etapas.map(function (e) { return e.tempo; }));
-    etapas.forEach(function (e) { e.part = tempoTot ? e.tempo / tempoTot : 0; });
+    var tempoEq = soma(etapas.filter(function (e) { return !e.solicitante; }).map(function (e) { return e.tempo; }));
+    etapas.forEach(function (e) { e.part = tempoTot ? e.tempo / tempoTot : 0; e.partEq = !e.solicitante && tempoEq ? e.tempo / tempoEq : null; });
 
-    // Analistas: tarefas concluídas no período + abertas agora
-    var am = {}, tec = { n: 0, contas: {} };
+    // Analistas: só tarefas da equipe (sem solicitante, sem contas técnicas, sem fila de grupo)
+    var am = {}, tec = { n: 0, contas: {} }, filaN = 0;
     todos.forEach(function (s) {
       s.tarefas.forEach(function (t) {
-        if (!t.executor || t.sistema || CFG.etapasForaDaCarga.indexOf(t.etapa) > -1) return;
+        if (t.sistema || ehSol(t.etapa) || t.porSolicitante || CFG.etapasForaDaCarga.indexOf(t.etapa) > -1) return;
         var conta = (t.aberta && s.ativo) || (!t.aberta && entre(t.fim, de, ate));
         if (!conta) return;
+        if (t.aberta && t.fila) { filaN++; return; }
+        if (!t.executor) return;
         if (t.tecnico) { tec.n++; tec.contas[t.executor] = 1; return; }
         var a = am[t.executor] || (am[t.executor] = { nome: t.executor, concluidas: 0, abertas: 0, dur: [], comPrazo: 0, noPrazo: 0 });
         if (t.aberta) a.abertas++;
@@ -705,11 +798,10 @@
       return { nome: a.nome, concluidas: a.concluidas, abertas: a.abertas, med: quantil(a.dur, 0.5), pctPrazo: a.comPrazo ? a.noPrazo / a.comPrazo : null, nPrazo: a.comPrazo };
     }).sort(function (a, b) { return (b.concluidas + b.abertas) - (a.concluidas + a.abertas); });
 
-    // Série: entradas, conclusões e estoque no fim de cada intervalo
+    // Série: entradas, conclusões e em andamento no fim de cada intervalo
     var R = Math.max(1, dias(de, ate)), passo = R <= 14 ? 1 : R <= 100 ? 7 : 30;
     var baldes = [];
     if (passo === 30) {
-      // Períodos longos: um intervalo por mês do calendário (o primeiro e o último podem ser parciais).
       for (var m = new Date(de.getFullYear(), de.getMonth(), 1); m <= ate; m = new Date(m.getFullYear(), m.getMonth() + 1, 1))
         baldes.push([new Date(Math.max(m.getTime(), de.getTime())), new Date(Math.min(fimDoMes(m).getTime(), ate.getTime()))]);
     } else {
@@ -730,10 +822,30 @@
       });
     }
 
+    // Pico diário de entradas
+    var porDia = {};
+    atual.ent.forEach(function (s) { var d = fmtData(s.inicio); porDia[d] = (porDia[d] || 0) + 1; });
+    var qd = Object.keys(porDia).map(function (d) { return [d, porDia[d]]; }).sort(function (x, y) { return y[1] - x[1]; });
+    var diasNoPeriodo = Math.max(1, Math.round(dias(de, ate)));
+    var mediaDia = atual.entradas / diasNoPeriodo;
+    var pico = qd.length && qd[0][1] >= Math.max(10, 4 * mediaDia) ? { dia: qd[0][0], q: qd[0][1], media: mediaDia } : null;
+
     // Resultados do fluxo (concluídas no período)
     var rm = {};
     atual.concl.forEach(function (s) { var r = s.resultado || "Sem resultado informado"; rm[r] = (rm[r] || 0) + 1; });
     var resultados = Object.keys(rm).map(function (k) { return { valor: k, q: rm[k], pct: rm[k] / atual.concl.length }; }).sort(function (a, b) { return b.q - a.q; });
+
+    // Avaliação: distribuição das notas das concluídas no período
+    var avaliacao = null;
+    if (av) {
+      var dist = {}, mx = av.max;
+      atual.notas.forEach(function (x) { var k = Math.round(x); dist[k] = (dist[k] || 0) + 1; });
+      var rot = {};
+      if (av.rotulo) atual.concl.forEach(function (s) { var r = valorCampo(s, av.rotulo), n = CFG.escalaAvaliacao[semAcento(r)]; if (r && n != null && !rot[n]) rot[n] = r; });
+      var niveis = [];
+      for (var n = mx; n >= (mx === 10 ? 0 : 1); n--) niveis.push({ n: n, rot: rot[n] || (mx === 5 ? ["", "Muito ruim", "Ruim", "Regular", "Bom", "Ótimo"][n] : String(n)), q: dist[n] || 0 });
+      avaliacao = { max: mx, niveis: niveis, campo: av.nota || av.rotulo };
+    }
 
     // Campos numéricos (entradas do período)
     var numericos = camposNumericos(flow).map(function (c) {
@@ -741,33 +853,42 @@
       return { rotulo: c.rotulo, n: v.length, soma: soma(v), media: media(v), med: quantil(v, 0.5) };
     }).filter(function (x) { return x.n; });
 
-    var c = { atual: atual, ant: ant, estoque: estoque, faixas: faixas, etapas: etapas, analistas: analistas, tecnicas: tec, serie: serie, resultados: resultados, numericos: numericos, sla: sla };
+    var c = { atual: atual, ant: ant, aberto: aberto, faixas: faixas, etapas: etapas, analistas: analistas, tecnicas: tec, filaN: filaN, serie: serie, resultados: resultados, numericos: numericos, sla: sla, avaliacao: avaliacao, pico: pico, primeira: primeira, tempoTot: tempoTot, tempoEq: tempoEq };
     c.insights = insights(c);
     return c;
   }
 
   // Frases geradas por regras simples e auditáveis. Cada uma traz o número que a sustenta.
   function insights(c) {
-    var out = [], a = c.atual, p = c.ant, min = CFG.minAmostra;
-    if (a.concluidas > 0 && pequena(a.nLt)) out.push(["info", "Só " + a.nLt + " solicitações concluídas no período. Tempos e percentuais ainda são indicativos (mínimo para conclusões: " + min + ")."]);
+    var out = [], a = c.atual, p = c.ant, min = CFG.minAmostra, e = c.aberto;
+    if (S.truncado) out.push(["alerta", "A consulta atingiu o limite de páginas da API. Os números abaixo podem estar incompletos."]);
+    if (a.concluidas > 0 && pequena(a.nLt)) out.push(["info", "Só " + plural(a.nLt, "solicitação concluída", "solicitações concluídas") + " no período. Tempos e percentuais ainda são indicativos (mínimo para conclusões: " + min + ")."]);
+    var etSol = c.etapas.filter(function (x) { return x.solicitante; });
+    var partSol = c.tempoTot ? (c.tempoTot - c.tempoEq) / c.tempoTot : 0;
+    if (etSol.length && partSol >= 0.3) out.push(["alerta", Math.round(partSol * 100) + "% do tempo nas etapas está com o solicitante (" + etSol.map(function (x) { return x.nome; }).join(", ") + ")" + (a.nLt >= min && a.ltEqMed != null ? ". Sem esse tempo, o lead time mediano cai de " + fmtDur(a.ltMed) + " para " + fmtDur(a.ltEqMed) + "." : ".")]);
+    var paradosSol = S.sol.filter(function (s) { return s.ativo && s.tarefaAtual && s.tarefaAtual.inicio && etSol.some(function (x) { return x.nome === s.tarefaAtual.etapa; }) && passaFiltros(s) && dias(s.tarefaAtual.inicio, new Date()) > 7; });
+    if (paradosSol.length >= 3) out.push(["alerta", plural(paradosSol.length, "solicitação aguarda", "solicitações aguardam") + " o solicitante há mais de 7 dias. Vale avaliar lembrete automático ou encerramento após um prazo sem resposta."]);
     var saidas = a.concluidas + a.canceladas;
-    if (a.entradas >= min && a.entradas > saidas * 1.1) out.push(["alerta", "Entraram " + fmtInt(a.entradas) + " e saíram " + fmtInt(saidas) + " solicitações no período: o estoque tende a crescer."]);
-    else if (saidas >= min && saidas > a.entradas * 1.1) out.push(["ok", "Saíram " + fmtInt(saidas) + " e entraram " + fmtInt(a.entradas) + " solicitações no período: o estoque está diminuindo."]);
+    if (a.entradas >= min && a.entradas > saidas * 1.1) out.push(["alerta", "Entraram " + fmtInt(a.entradas) + " e saíram " + fmtInt(saidas) + " solicitações no período: o volume em aberto tende a aumentar."]);
+    else if (saidas >= min && saidas > a.entradas * 1.1) out.push(["ok", "Saíram " + fmtInt(saidas) + " e entraram " + fmtInt(a.entradas) + " solicitações no período: o volume em aberto está diminuindo."]);
+    if (c.pico) out.push(["info", "Pico de " + fmtInt(c.pico.q) + " entradas em " + c.pico.dia + " (média de " + fmtNum(c.pico.media) + " por dia no período). Vale verificar se foi uma carga em lote."]);
     if (p && a.nLt >= min && p.nLt >= min && p.ltMed > 0) {
       var v = (a.ltMed - p.ltMed) / p.ltMed;
       if (Math.abs(v) >= 0.15) out.push([v > 0 ? "alerta" : "ok", "O lead time mediano " + (v > 0 ? "subiu " : "caiu ") + Math.abs(Math.round(v * 100)) + "% em relação ao período anterior (" + fmtDur(p.ltMed) + " → " + fmtDur(a.ltMed) + ")."]);
     }
-    var top = c.etapas.slice().sort(function (x, y) { return y.part - x.part; })[0];
-    if (top && c.etapas.length > 1 && top.part >= 0.35) out.push(["alerta", "A etapa \"" + top.nome + "\" concentra " + Math.round(top.part * 100) + "% do tempo gasto nas etapas (concluídas no período + tarefas paradas nela)."]);
-    c.etapas.forEach(function (e) {
-      if (e.passagens >= min && e.pctRetorno >= 0.1) out.push(["alerta", Math.round(e.pctRetorno * 100) + "% das passagens por \"" + e.nome + "\" foram retornos (" + e.passagens + " passagens no período)."]);
+    var top = c.etapas.filter(function (x) { return !x.solicitante; }).sort(function (x, y) { return y.partEq - x.partEq; })[0];
+    if (top && c.etapas.filter(function (x) { return !x.solicitante; }).length > 1 && top.partEq >= 0.4) out.push(["alerta", "Entre as etapas da equipe, \"" + top.nome + "\" concentra " + Math.round(top.partEq * 100) + "% do tempo."]);
+    c.etapas.forEach(function (x) {
+      if (x.passagens >= min && x.pctRetorno >= 0.1) out.push(["alerta", Math.round(x.pctRetorno * 100) + "% das passagens por \"" + x.nome + "\" foram retornos depois de outra etapa (" + x.passagens + " passagens no período)."]);
     });
-    if (c.estoque.acimaP85) out.push(["alerta", c.estoque.acimaP85 + (c.estoque.acimaP85 === 1 ? " solicitação em andamento já passou" : " solicitações em andamento já passaram") + " do tempo em que 85% costumam ser concluídas (" + fmtDur(a.ltP85) + ")."]);
-    if (c.estoque.vencidas) {
+    var filaTop = c.etapas.slice().sort(function (x, y) { return y.fila - x.fila; })[0];
+    if (c.filaN >= min && filaTop) out.push(["info", plural(c.filaN, "tarefa está", "tarefas estão") + " na fila de grupo, sem responsável definido; a maior parte em \"" + filaTop.nome + "\"."]);
+    if (e.acimaP85) out.push(["alerta", plural(e.acimaP85, "solicitação em andamento já passou", "solicitações em andamento já passaram") + " do tempo em que 85% costumam ser concluídas (" + fmtDur(a.ltP85) + ")."]);
+    if (e.vencidas) {
       var ev = c.etapas.slice().sort(function (x, y) { return y.vencidas - x.vencidas; })[0];
-      out.push(["alerta", c.estoque.vencidas + (c.estoque.vencidas === 1 ? " solicitação em andamento tem tarefa vencida" : " solicitações em andamento têm tarefa vencida") + (ev && ev.vencidas ? "; a maior parte está em \"" + ev.nome + "\" (" + ev.vencidas + ")" : "") + "."]);
+      out.push(["alerta", plural(e.vencidas, "solicitação em andamento tem", "solicitações em andamento têm") + " tarefa vencida" + (ev && ev.vencidas ? "; a maior parte está em \"" + ev.nome + "\" (" + ev.vencidas + ")" + (ev.solicitante ? ", etapa do solicitante" : "") : "") + "."]);
     }
-    if (S.truncado) out.unshift(["alerta", "A consulta atingiu o limite de páginas da API. Os números abaixo podem estar incompletos."]);
+    if (c.avaliacao && a.notas.length >= min) out.push([a.notaMed >= 0.8 * c.avaliacao.max ? "ok" : "alerta", "Avaliação média de " + fmtNum(a.notaMed) + " (de " + c.avaliacao.max + ") com " + a.notas.length + " respostas; " + fmtPct(a.taxaResp) + " das concluídas foram avaliadas."]);
     return out;
   }
 
@@ -800,8 +921,11 @@
       var auto = modoAutomatico(proc.flowId);
       var base = auto ? (S.descobertos[proc.flowId] || []).map(function (n) { return { campo: n, rotulo: rotuloAuto(n) }; }) : camposManuais(proc.flowId);
       var cl = classificar(base, S.sol, auto);
+      S.aval[proc.flowId] = detectarAvaliacao(base.map(function (x) { return x.campo; }), S.sol);
+      var av = S.aval[proc.flowId];
       S.camposAuto[proc.flowId] = cl.cat;
-      S.camposNum[proc.flowId] = cl.num;
+      // A nota aparece no bloco de avaliação, não na lista de campos numéricos.
+      S.camposNum[proc.flowId] = cl.num.filter(function (x) { return !av || x.campo !== av.nota; });
       if (S.brutos.length) atualizarNome(proc.flowId, pega(S.brutos[0], CAMPOS.processo));
       S.diag = montarDiagnostico(S.brutos);
       if (CFG.diagnostico) console.info("[Analytics Vitru] diagnóstico", S.diag);
@@ -869,10 +993,10 @@
       .concat(linhasTabela().map(function (r) {
         return [r.id, r.link || "", fmtData(r.inicio), fmtData(r.fim), r.situacao, r.etapa, r.resp, dur2(r.tempo), dur2(r.tempoEtapa), r.vencida ? "Sim" : "Não", r.retornos].concat(camposForm.map(function (f) { return valorCampo(r.s, f.campo); }));
       }));
-    var dist = cab.concat([["Campo", "Valor", "Entradas", "%", "Lead time mediano (dias)", "Concluídas usadas no lead time", "% com tarefa vencida"]]);
-    camposForm.forEach(function (f) { distribuicao(f.campo).forEach(function (d) { dist.push([f.rotulo, d.valor, d.q, pct2(d.pct), dur2(d.lead), d.nLead, pct2(d.pctAtraso)]); }); });
-    var et = cab.concat([["Etapa", "Em andamento", "Vencidas", "Idade mediana das abertas (dias)", "Concluídas no período", "Tempo mediano (dias)", "Tempo P85 (dias)", "% no prazo", "Passagens no período", "% retorno", "% do tempo"]]).concat(c.etapas.map(function (e) {
-      return [e.nome, e.abertas, e.vencidas, dur2(e.idadeMed), e.concluidas, dur2(e.med), dur2(e.p85), pct2(e.pctPrazo), e.passagens, pct2(e.pctRetorno), pct2(e.part)];
+    var dist = cab.concat([["Campo", "Valor", "Entradas", "%", "Lead time mediano (dias)", "Concluídas usadas no lead time", "% com tarefa vencida", "Nota média", "Avaliações"]]);
+    camposForm.forEach(function (f) { distribuicao(f.campo).forEach(function (d) { dist.push([f.rotulo, d.valor, d.q, pct2(d.pct), dur2(d.lead), d.nLead, pct2(d.pctAtraso), d.nota == null ? "" : +d.nota.toFixed(2), d.nNota]); }); });
+    var et = cab.concat([["Etapa", "Do solicitante", "Em andamento", "Vencidas", "Idade mediana das abertas (dias)", "Concluídas no período", "Tempo mediano (dias)", "Tempo P85 (dias)", "% no prazo", "Passagens no período", "% retorno", "% do tempo"]]).concat(c.etapas.map(function (e) {
+      return [e.nome, e.solicitante ? "Sim" : "Não", e.abertas, e.vencidas, dur2(e.idadeMed), e.concluidas, dur2(e.med), dur2(e.p85), pct2(e.pctPrazo), e.passagens, pct2(e.pctRetorno), pct2(e.part)];
     }));
     var an = cab.concat([["Analista", "Tarefas concluídas no período", "Tarefas abertas agora", "Tempo mediano (dias)", "% no prazo"]]).concat(c.analistas.map(function (x) {
       return [x.nome, x.concluidas, x.abertas, dur2(x.med), pct2(x.pctPrazo)];
@@ -886,10 +1010,14 @@
       ["Lead time P85 (dias)", dur2(a.ltP85), c.ant ? dur2(c.ant.ltP85) : "", a.nLt + " concluídas"],
       ["No prazo", pct2(a.noPrazo), c.ant ? pct2(c.ant.noPrazo) : "", c.sla ? "SLA do processo: " + c.sla + " dias" : "prazo das tarefas (" + a.baseSla + ")"],
       ["Com retorno", pct2(a.retrabalho), c.ant ? pct2(c.ant.retrabalho) : "", "concluídas no período"],
-      ["Em andamento", c.estoque.andamento, "", "estoque agora"],
-      ["Com tarefa vencida", c.estoque.vencidas, "", "estoque agora"],
-      ["Idade mediana do estoque (dias)", dur2(c.estoque.idadeMed), "", "estoque agora"]])
-      .concat([[], ["Idade do estoque", ""]]).concat(c.faixas.map(function (f) { return [f.rot, f.q]; }))
+      ["Lead time com a equipe, mediana (dias)", dur2(a.ltEqMed), c.ant ? dur2(c.ant.ltEqMed) : "", "sem etapas do solicitante"],
+      ["Avaliação média", a.notaMed == null ? "" : +a.notaMed.toFixed(2), c.ant && c.ant.notaMed != null ? +c.ant.notaMed.toFixed(2) : "", a.notas.length + " respostas"],
+      ["Taxa de resposta da avaliação", pct2(a.taxaResp), c.ant ? pct2(c.ant.taxaResp) : "", "avaliadas ÷ concluídas"],
+      ["Em andamento", c.aberto.andamento, "", "em aberto agora"],
+      ["Aguardando o solicitante", c.aberto.comSolicitante, "", "em aberto agora"],
+      ["Com tarefa vencida", c.aberto.vencidas, "", "em aberto agora"],
+      ["Tempo em aberto, mediana (dias)", dur2(c.aberto.idadeMed), "", "em aberto agora"]])
+      .concat([[], ["Há quanto tempo estão abertas", ""]]).concat(c.faixas.map(function (f) { return [f.rot, f.q]; }))
       .concat([[], ["Resultado do fluxo (concluídas no período)", ""]]).concat(c.resultados.map(function (r) { return [r.valor, r.q, pct2(r.pct)]; }));
     var defs = [["Indicador", "O que é", "Como é calculado"]].concat(Object.keys(DEF).map(function (k) { return DEF[k]; }));
     var ins = [["Tipo", "Insight"]].concat(c.insights.map(function (i) { return [i[0], i[1]]; }));
@@ -1038,7 +1166,7 @@
   // Cada slide tem tamanho fixo e conteúdo dividido em partes que cabem nele: nada é cortado entre páginas.
   function partes(l, n) { var out = []; for (var i = 0; i < l.length; i += n) out.push(l.slice(i, i + n)); return out.length ? out : [[]]; }
   function htmlRelatorio() {
-    var c = calcular(), a = c.atual, p = c.ant || {}, proc = lista()[S.proc], e = c.estoque;
+    var c = calcular(), a = c.atual, p = c.ant || {}, proc = lista()[S.proc], e = c.aberto;
     var contexto = proc.nome + " · " + rotuloPeriodo() + (temFiltros() ? " · " + textoFiltros() : "");
     var slides = [];
     function slide(titulo, sub, corpo) { slides.push({ t: titulo, s: sub, c: corpo }); }
@@ -1047,19 +1175,19 @@
 
     // Resumo
     var subPrazo = c.sla ? "SLA de " + fmtNum(c.sla) + " dias · " + a.baseSla + " concluídas" : "prazo das tarefas · " + a.baseSla + " tarefas";
-    var comp = periodoAnterior() ? (S.periodo === "mes" ? "Comparação com o mês anterior" + (S.ate < fimDoMes(S.de) ? " (mesmos dias)" : "") : "Comparação com o período anterior de mesmo tamanho") : "Sem comparação com o período anterior em períodos acima de 3 meses";
+    var comp = S.semAnt ? "Sem comparação: primeira solicitação em " + fmtData(c.primeira) : periodoAnterior() ? (S.periodo === "mes" ? "Comparação com o mês anterior" + (S.ate < fimDoMes(S.de) ? " (mesmos dias)" : "") : "Comparação com o período anterior de mesmo tamanho") : "Sem comparação com o período anterior em períodos acima de 3 meses";
     slide("Resumo do período", comp,
       '<div class="lbl">Fluxo do período</div><div class="ks">' +
       k("entradas", fmtInt(a.entradas), "abertas no período", delta(a.entradas, p.entradas, Math.max(a.entradas, CFG.minAmostra), Math.max(p.entradas || 0, CFG.minAmostra), null, false)) +
       k("concluidas", fmtInt(a.concluidas), "finalizadas no período", delta(a.concluidas, p.concluidas, Math.max(a.concluidas, CFG.minAmostra), Math.max(p.concluidas || 0, CFG.minAmostra), true, false)) +
       k("canceladas", fmtInt(a.canceladas), "no período") +
-      k("lead", ind(fmtDur(a.ltMed), a.nLt), "mediana · P85 " + fmtDur(a.ltP85) + " · " + a.nLt + " casos", delta(a.ltMed, p.ltMed, a.nLt, p.nLt || 0, false, false)) +
+      k("lead", ind(fmtDur(a.ltMed), a.nLt), "mediana · P85 " + fmtDur(a.ltP85) + " · " + a.nLt + " casos" + (c.tempoTot > c.tempoEq && a.ltEqMed != null ? " · com a equipe " + fmtDur(a.ltEqMed) : ""), delta(a.ltMed, p.ltMed, a.nLt, p.nLt || 0, false, false)) +
       k("prazo", ind(fmtPct(a.noPrazo), a.baseSla), subPrazo, delta(a.noPrazo, p.noPrazo, a.baseSla, p.baseSla || 0, true, true)) +
       k("retrabalho", ind(fmtPct(a.retrabalho), a.concluidas), "das concluídas", delta(a.retrabalho, p.retrabalho, a.concluidas, p.concluidas || 0, false, true)) +
-      '</div><div class="lbl" style="margin-top:14px">Estoque agora (independe do período)</div><div class="ks">' +
-      k("andamento", fmtInt(e.andamento), "solicitações ativas") +
+      '</div><div class="lbl" style="margin-top:14px">Em aberto agora (independe do período)</div><div class="ks">' +
+      k("andamento", fmtInt(e.andamento), "solicitações ativas" + (e.comSolicitante ? " · " + fmtInt(e.comSolicitante) + " aguardando o solicitante" : "")) +
       k("vencidas", fmtInt(e.vencidas), "ativas com tarefa vencida", "", e.vencidas ? "#c8302a" : "#1d1934") +
-      k("idade", fmtDur(e.idadeMed), "mediana · mais antiga " + fmtDur(e.idadeMax)) + "</div>");
+      (c.avaliacao ? k("avaliacao", a.notaMed == null ? "–" : ind(fmtNum(a.notaMed), a.notas.length) + ' <span style="display:inline;font-size:16px">/ ' + c.avaliacao.max + "</span>", a.notas.length + " respostas · " + fmtPct(a.taxaResp) + " das concluídas", delta(a.notaMed, p.notaMed, a.notas.length, (p.notas || []).length, true, false)) : k("idade", fmtDur(e.idadeMed), "mediana · mais antiga " + fmtDur(e.idadeMax))) + "</div>");
 
     // Insights
     var cores = { alerta: "#d93a3f", ok: "#2e9e6a", info: "#9a97ad" };
@@ -1073,8 +1201,8 @@
 
     // Estoque
     var maxF = Math.max(1, Math.max.apply(null, c.faixas.map(function (f) { return f.q; })));
-    slide("Estoque agora", fmtInt(e.andamento) + " solicitações em andamento · " + fmtInt(e.vencidas) + " com tarefa vencida",
-      '<div class="cols"><div><div class="lbl">Idade do estoque</div>' + c.faixas.map(function (f, i) {
+    slide("Em aberto agora", fmtInt(e.andamento) + " solicitações em andamento · " + fmtInt(e.vencidas) + " com tarefa vencida" + (e.comSolicitante ? " · " + fmtInt(e.comSolicitante) + " aguardando o solicitante" : ""),
+      '<div class="cols"><div><div class="lbl">Há quanto tempo estão abertas</div>' + c.faixas.map(function (f, i) {
         return '<div class="lin"><span style="width:120px">' + f.rot + "</span>" + barra(f.q, maxF, ["#2e9e6a", "#9a97ad", "#e07a22", "#d93a3f"][i]) + '<b class="n">' + fmtInt(f.q) + "</b></div>";
       }).join("") + '</div><div><div class="lbl">Mais antigas em andamento</div>' + (e.maisAntigas.length ? '<table><thead><tr><th>Nº</th><th>Etapa atual</th><th>Responsável</th><th class="n">Idade</th></tr></thead><tbody>' + e.maisAntigas.map(function (x) {
         return "<tr><td>#" + esc(x.id) + "</td><td>" + esc(x.etapaAtual) + "</td><td>" + esc(x.responsavel || "") + '</td><td class="n">' + fmtDur(dias(x.inicio, new Date())) + "</td></tr>";
@@ -1085,7 +1213,7 @@
       var base = i * 8, maxPart = Math.max.apply(null, c.etapas.map(function (x) { return x.part; }).concat([0.0001]));
       slide("Etapas do fluxo" + (todos.length > 1 ? " (" + (i + 1) + "/" + todos.length + ")" : ""), "Ordem típica das etapas · % do tempo = concluídas no período + tarefas paradas",
         '<div class="etapas">' + g.map(function (x, j) {
-          return '<div class="et"><small>Etapa ' + (base + j + 1) + "</small><strong>" + esc(x.nome) + '</strong><div class="big">' + fmtInt(x.abertas) + ' <span>paradas agora</span></div>' + (x.vencidas ? '<span class="pill">' + fmtInt(x.vencidas) + " vencidas</span>" : '<span class="pill vazio"></span>') + '<div class="mini"><span>Mediana</span><b>' + ind(fmtDur(x.med), x.concluidas) + '</b></div><div class="mini"><span>% do tempo</span><b>' + fmtPct(x.part) + "</b></div>" + barra(x.part, maxPart, (x.part >= 0.35 ? "#d93a3f" : x.part >= 0.2 ? "#e07a22" : "#9a97ad")) + "</div>";
+          return '<div class="et"><small>Etapa ' + (base + j + 1) + (x.solicitante ? " · solicitante" : "") + "</small><strong>" + esc(x.nome) + '</strong><div class="big">' + fmtInt(x.abertas) + ' <span>paradas agora</span></div>' + (x.vencidas ? '<span class="pill">' + (x.vencidas === 1 ? "1 vencida" : fmtInt(x.vencidas) + " vencidas") + "</span>" : '<span class="pill vazio"></span>') + '<div class="mini"><span>Mediana</span><b>' + ind(fmtDur(x.med), x.concluidas) + '</b></div><div class="mini"><span>% do tempo</span><b>' + fmtPct(x.part) + "</b></div>" + barra(x.part, maxPart, (x.part >= 0.35 ? "#d93a3f" : x.part >= 0.2 ? "#e07a22" : "#9a97ad")) + "</div>";
         }).join("") + "</div>");
     });
 
@@ -1095,14 +1223,27 @@
       slide("Gargalos por etapa" + (todos.length > 1 ? " (" + (i + 1) + "/" + todos.length + ")" : ""), "Ordenado pela participação no tempo total",
         '<table class="grande"><thead><tr><th>Etapa</th><th class="n">Paradas</th><th class="n">Vencidas</th><th class="n">Idade das paradas</th><th class="n">Mediana</th><th class="n">P85</th><th class="n">No prazo</th><th class="n">Retorno</th><th style="width:170px">% do tempo</th></tr></thead><tbody>' + g.map(function (x) {
           var cor = x.part >= 0.35 ? "#d93a3f" : x.part >= 0.2 ? "#e07a22" : "#9a97ad";
-          return "<tr><td>" + esc(x.nome) + '</td><td class="n">' + fmtInt(x.abertas) + '</td><td class="n">' + fmtInt(x.vencidas) + '</td><td class="n">' + fmtDur(x.idadeMed) + '</td><td class="n">' + ind(fmtDur(x.med), x.concluidas) + '</td><td class="n">' + fmtDur(x.p85) + '</td><td class="n">' + ind(fmtPct(x.pctPrazo), x.nPrazo) + '</td><td class="n">' + ind(fmtPct(x.pctRetorno), x.passagens) + '</td><td><div class="lin" style="margin:0">' + barra(x.part, 1, cor) + '<b class="n">' + fmtPct(x.part) + "</b></div></td></tr>";
+          return "<tr><td>" + esc(x.nome) + (x.solicitante ? ' <span style="font-size:11px;color:#5f5a78">(solicitante)</span>' : "") + '</td><td class="n">' + fmtInt(x.abertas) + '</td><td class="n">' + fmtInt(x.vencidas) + '</td><td class="n">' + fmtDur(x.idadeMed) + '</td><td class="n">' + ind(fmtDur(x.med), x.concluidas) + '</td><td class="n">' + fmtDur(x.p85) + '</td><td class="n">' + ind(fmtPct(x.pctPrazo), x.nPrazo) + '</td><td class="n">' + ind(fmtPct(x.pctRetorno), x.passagens) + '</td><td><div class="lin" style="margin:0">' + barra(x.part, 1, cor) + '<b class="n">' + fmtPct(x.part) + "</b></div></td></tr>";
         }).join("") + "</tbody></table>");
     });
 
+    // Avaliação
+    if (c.avaliacao) {
+      var maxNv = Math.max(1, Math.max.apply(null, c.avaliacao.niveis.map(function (x) { return x.q; })));
+      var cs2 = camposDoProcesso(proc.flowId).filter(function (f) { return f.campo !== c.avaliacao.campo; }).slice(0, 1);
+      slide("Avaliação do atendimento", a.notaMed == null ? "Nenhuma avaliação no período" : "Média " + fmtNum(a.notaMed) + " de " + c.avaliacao.max + " · " + a.notas.length + " respostas · " + fmtPct(a.taxaResp) + " das concluídas avaliadas",
+        '<div class="cols"><div><div class="lbl">Distribuição das notas</div>' + c.avaliacao.niveis.map(function (x) {
+          var cor = x.n >= 0.8 * c.avaliacao.max ? "#2e9e6a" : x.n >= 0.6 * c.avaliacao.max ? "#9a97ad" : x.n >= 0.4 * c.avaliacao.max ? "#e07a22" : "#d93a3f";
+          return '<div class="lin"><span style="width:150px">' + esc(x.rot) + "</span>" + barra(x.q, maxNv, cor) + '<b class="n">' + fmtInt(x.q) + '</b><span class="n sub" style="width:44px">' + fmtPct(a.notas.length ? x.q / a.notas.length : null) + "</span></div>";
+        }).join("") + "</div>" + (cs2.length ? '<div><div class="lbl">Nota média por ' + esc(cs2[0].rotulo.toLowerCase()) + "</div>" + distribuicao(cs2[0].campo).filter(function (d) { return d.nota != null; }).slice(0, 8).map(function (d) {
+          return '<div class="lin"><span style="width:190px" class="corta">' + esc(d.valor) + "</span>" + barra(d.nota, c.avaliacao.max, "#9a97ad") + '<b class="n">' + ind(fmtNum(d.nota), d.nNota) + '</b><span class="n sub" style="width:70px">' + d.nNota + " resp.</span></div>";
+        }).join("") + "</div>" : "") + "</div>");
+    }
+
     // Resultado + carga
     var maxR = c.resultados.length ? c.resultados[0].q : 1;
-    slide("Resultado das concluídas e carga por analista", fmtInt(a.concluidas) + " concluídas no período · volume não mede desempenho: compare com o tipo de demanda",
-      '<div class="cols"><div><div class="lbl">Resultado do fluxo</div>' + (c.resultados.length ? c.resultados.slice(0, 8).map(function (r) {
+    slide(c.resultados.length > 1 ? "Resultado das concluídas e carga por analista" : "Carga por analista", fmtInt(a.concluidas) + " concluídas no período · volume não mede desempenho: compare com o tipo de demanda",
+      '<div class="cols"><div><div class="lbl">Resultado do fluxo</div>' + (c.resultados.length === 1 ? '<p class="sub">Todas as ' + fmtInt(a.concluidas) + ' concluídas tiveram o mesmo resultado: ' + esc(c.resultados[0].valor) + '. Este campo não diferencia os desfechos deste processo; um campo do formulário (ex.: situação ou tratativa) pode cumprir esse papel em "Do que tratam as solicitações".</p>' : c.resultados.length ? c.resultados.slice(0, 8).map(function (r) {
         return '<div class="lin"><span style="width:190px" class="corta">' + esc(r.valor) + "</span>" + barra(r.q, maxR, "#9a97ad") + '<b class="n">' + fmtInt(r.q) + '</b><span class="n sub" style="width:44px">' + fmtPct(r.pct) + "</span></div>";
       }).join("") : '<p class="sub">Nenhuma conclusão no período.</p>') + '</div><div><div class="lbl">Carga por analista</div>' + (c.analistas.length ? '<table><thead><tr><th>Analista</th><th class="n">Concl.</th><th class="n">Paradas</th><th class="n">Mediana</th><th class="n">No prazo</th></tr></thead><tbody>' + c.analistas.slice(0, 8).map(function (x) {
         return "<tr><td>" + esc(x.nome) + '</td><td class="n">' + fmtInt(x.concluidas) + '</td><td class="n">' + fmtInt(x.abertas) + '</td><td class="n">' + ind(fmtDur(x.med), x.concluidas) + '</td><td class="n">' + ind(fmtPct(x.pctPrazo), x.nPrazo) + "</td></tr>";
@@ -1278,6 +1419,7 @@
       R + " .va-etapa em{font-style:normal;font-size:24px;font-weight:700}",
       R + " .va-etapa .linha{display:flex;justify-content:space-between;font-size:12px;color:var(--tx2)}",
       R + " .va-etapa .linha b{color:var(--tx);font-weight:600}",
+      R + " .va-sol{display:inline-block;padding:0 6px;border-radius:999px;border:1px solid var(--borda2);color:var(--tx2);font-size:10.5px;line-height:16px}",
       R + " .va-seta{flex:none;align-self:center;color:var(--tx3);font-size:18px}",
       // 3D: cena sempre escura (modo apresentação), nos dois temas.
       R + " .va-palco{position:relative;height:540px;border-radius:14px;background:#14112a;border:1px solid rgba(254,197,62,.22);overflow:hidden;perspective:1100px}",
@@ -1370,7 +1512,7 @@
       var x = 50 + Math.cos(ang) * 38, y = 56 + Math.sin(ang) * 34 + ((i === 0 || i === k - 1) && k > 2 ? 16 : 0);
       var sel = S.etapaSel === e.nome;
       linhas += '<line x1="50" y1="56" x2="' + x.toFixed(1) + '" y2="' + y.toFixed(1) + '" stroke="' + (sel ? "#fec53e" : "rgba(254,197,62,.35)") + '" stroke-width="0.25" stroke-dasharray="1 0.8"/>';
-      nos += '<button class="va-no' + (sel ? " sel" : "") + '" data-etapa="' + esc(e.nome) + '" aria-pressed="' + sel + '" style="left:' + x.toFixed(1) + "%;top:" + y.toFixed(1) + '%"><small>Etapa ' + (i + 1) + '</small><strong title="' + esc(e.nome) + '">' + esc(e.nome) + '</strong><span><em>' + fmtInt(e.abertas) + '</em> <span style="font-size:11px;color:#b4b2c2">em andamento</span></span>' + (e.vencidas ? '<br><span class="va-pill">' + fmtInt(e.vencidas) + " vencidas</span>" : "") + "</button>";
+      nos += '<button class="va-no' + (sel ? " sel" : "") + '" data-etapa="' + esc(e.nome) + '" aria-pressed="' + sel + '" style="left:' + x.toFixed(1) + "%;top:" + y.toFixed(1) + '%"><small>Etapa ' + (i + 1) + '</small><strong title="' + esc(e.nome) + '">' + esc(e.nome) + '</strong><span><em>' + fmtInt(e.abertas) + '</em> <span style="font-size:11px;color:#b4b2c2">em andamento</span></span>' + (e.vencidas ? '<br><span class="va-pill">' + (e.vencidas === 1 ? "1 vencida" : fmtInt(e.vencidas) + " vencidas") + "</span>" : "") + "</button>";
     });
     var faces = ["rotateY(0deg)", "rotateY(90deg)", "rotateY(180deg)", "rotateY(-90deg)", "rotateX(90deg)", "rotateX(-90deg)"].map(function (t) {
       return '<div class="va-face" style="transform:' + t + ' translateZ(65px)"><img src="' + CFG.asterisco + '" alt=""></div>';
@@ -1387,9 +1529,9 @@
     return '<div class="va-fluxo" role="list">' + etapas.map(function (e, i) {
       var sel = S.etapaSel === e.nome, cor = e.part >= 0.35 ? "var(--cr)" : e.part >= 0.2 ? "var(--at)" : "var(--ctx)";
       return '<button role="listitem" class="va-etapa' + (sel ? " sel" : "") + '" data-etapa="' + esc(e.nome) + '" aria-pressed="' + sel + '" title="' + esc(e.nome) + '">' +
-        "<small>Etapa " + (i + 1) + "</small><strong>" + esc(e.nome) + "</strong>" +
-        '<span><em>' + fmtInt(e.abertas) + '</em> <span style="font-size:12px;color:var(--tx2)">paradas agora</span></span>' +
-        (e.vencidas ? '<span class="va-pill">' + fmtInt(e.vencidas) + " vencidas</span>" : '<span style="height:19px"></span>') +
+        "<small>Etapa " + (i + 1) + (e.solicitante ? ' · <span class="va-sol">solicitante</span>' : "") + "</small><strong>" + esc(e.nome) + "</strong>" +
+        '<span><em>' + fmtInt(e.abertas) + '</em> <span style="font-size:12px;color:var(--tx2)">' + (e.solicitante ? "aguardando" : "paradas agora") + "</span></span>" +
+        (e.vencidas ? '<span class="va-pill">' + (e.vencidas === 1 ? "1 vencida" : fmtInt(e.vencidas) + " vencidas") + "</span>" : '<span style="height:19px"></span>') +
         '<span class="linha" style="margin-top:2px"><span>% do tempo</span><b>' + fmtPct(e.part) + "</b></span>" +
         '<span class="va-barra"><i style="width:' + Math.max(2, e.part / maxPart * 100) + "%;background:" + cor + '"></i></span></button>';
     }).join('<span class="va-seta" aria-hidden="true">›</span>') + "</div>";
@@ -1401,7 +1543,7 @@
   }
   // Variação contra o período anterior. sobeBom: true/false/null (neutro). pp: diferença em pontos percentuais.
   function delta(v, vAnt, n, nAnt, sobeBom, pp) {
-    if (!periodoAnterior()) return "";
+    if (!periodoAnterior() || S.semAnt) return "";
     var sem = '<span class="va-delta">sem base de comparação</span>';
     if (v == null || vAnt == null || pequena(n) || pequena(nAnt)) return sem;
     var d = pp ? v - vAnt : (vAnt ? (v - vAnt) / vAnt : null);
@@ -1447,7 +1589,7 @@
       return;
     }
 
-    var c = calcular(), a = c.atual, p = c.ant || {}, e = c.estoque;
+    var c = calcular(), a = c.atual, p = c.ant || {}, e = c.aberto;
     if (c.etapas.length && (!S.etapaSel || !c.etapas.some(function (x) { return x.nome === S.etapaSel; }))) S.etapaSel = c.etapas.slice().sort(function (x, y) { return y.part - x.part; })[0].nome;
 
     // Linha 1: insights + indicadores do período
@@ -1457,26 +1599,27 @@
       (c.insights.length > 3 ? '<button class="va-btn mini" data-acao="ins-todos">' + (S.insTodos ? "Mostrar menos" : "Ver todos (" + c.insights.length + ")") + "</button>" : "") +
       '</div><ul class="va-ins" style="margin-top:8px">' + visiveis.map(function (i) { return '<li><i style="background:' + cores[i[0]] + '"></i><span>' + esc(i[1]) + "</span></li>"; }).join("") + "</ul></section>" : "";
     var desc = (temFiltros() ? textoFiltros() + " · " : "") + rotuloPeriodo();
-    var nota = periodoAnterior() ? (S.periodo === "mes" ? " · comparado com o mês anterior" + (S.ate < fimDoMes(S.de) ? " (mesmos dias)" : "") : "") : " · sem comparação com o período anterior em períodos acima de 3 meses";
+    var nota = !periodoAnterior() ? " · sem comparação com o período anterior em períodos acima de 3 meses" : S.semAnt ? " · sem comparação: primeira solicitação em " + fmtData(c.primeira) : S.periodo === "mes" ? " · comparado com o mês anterior" + (S.ate < fimDoMes(S.de) ? " (mesmos dias)" : "") : "";
     var subPrazo = c.sla ? "SLA de " + fmtNum(c.sla) + " dias · " + a.baseSla + " concluídas" : "prazo das tarefas · " + a.baseSla + " tarefas";
     var secKpis = '<section class="va-card"><div class="va-sec">Fluxo do período · ' + esc(desc) + "<span>" + esc(nota) + '</span></div><div class="va-tiles">' +
       tile("entradas", fmtInt(a.entradas), "abertas no período", delta(a.entradas, p.entradas, Math.max(a.entradas, CFG.minAmostra), Math.max(p.entradas || 0, CFG.minAmostra), null, false)) +
       tile("concluidas", fmtInt(a.concluidas), "finalizadas no período", delta(a.concluidas, p.concluidas, Math.max(a.concluidas, CFG.minAmostra), Math.max(p.concluidas || 0, CFG.minAmostra), true, false), "var(--acc-txt)") +
       tile("canceladas", fmtInt(a.canceladas), "no período", "", "var(--tx2)") +
-      tile("lead", ind(fmtDur(a.ltMed), a.nLt), "mediana · P85 " + fmtDur(a.ltP85) + " · " + a.nLt + " casos", delta(a.ltMed, p.ltMed, a.nLt, p.nLt || 0, false, false)) +
+      tile("lead", ind(fmtDur(a.ltMed), a.nLt), "mediana · P85 " + fmtDur(a.ltP85) + " · " + a.nLt + " casos" + (c.tempoTot > c.tempoEq && a.ltEqMed != null ? '<br><span title="' + esc(DEF.leadEquipe[1] + " " + DEF.leadEquipe[2]) + '">com a equipe: ' + fmtDur(a.ltEqMed) + "</span>" : ""), delta(a.ltMed, p.ltMed, a.nLt, p.nLt || 0, false, false)) +
       tile("prazo", ind(fmtPct(a.noPrazo), a.baseSla), subPrazo, delta(a.noPrazo, p.noPrazo, a.baseSla, p.baseSla || 0, true, true)) +
       tile("retrabalho", ind(fmtPct(a.retrabalho), a.concluidas), "das concluídas", delta(a.retrabalho, p.retrabalho, a.concluidas, p.concluidas || 0, false, true)) +
+      (c.avaliacao ? tile("avaliacao", a.notaMed == null ? "–" : ind(fmtNum(a.notaMed), a.notas.length) + '<span style="font-size:14px;color:var(--tx2);font-weight:500"> / ' + c.avaliacao.max + "</span>", a.notas.length + " respostas · " + fmtPct(a.taxaResp) + " das concluídas", delta(a.notaMed, p.notaMed, a.notas.length, (p.notas || []).length, true, false), "var(--acc-txt)") : "") +
       "</div></section>";
 
     // Linha 2: evolução (2/3) + estoque (1/3)
     var secGraf = '<section class="va-card"><h2>Entradas e conclusões</h2><div class="va-sub" style="margin-bottom:8px">' + esc(rotuloPeriodo()) + "</div>" + svgSerie(c.serie, 900, 270) + "</section>";
     var maxF = Math.max(1, Math.max.apply(null, c.faixas.map(function (f) { return f.q; })));
     var corF = ["var(--ok)", "var(--ctx)", "var(--at)", "var(--cr)"];
-    var secEstoque = '<section class="va-card"><div class="va-sec">Estoque agora <span>· independe do período</span></div><div class="va-kpis">' +
-      tile("andamento", fmtInt(e.andamento), "solicitações ativas", svgSpark(c.serie)) +
+    var secEstoque = '<section class="va-card"><div class="va-sec">Em aberto agora <span>· independe do período</span></div><div class="va-kpis">' +
+      tile("andamento", fmtInt(e.andamento), "solicitações ativas" + (e.comSolicitante ? " · " + fmtInt(e.comSolicitante) + " aguardando o solicitante" : ""), svgSpark(c.serie)) +
       tile("vencidas", fmtInt(e.vencidas), "com tarefa vencida", "", e.vencidas ? "var(--cr-tx)" : "var(--tx)") +
       tile("idade", fmtDur(e.idadeMed), "mediana · mais antiga " + fmtDur(e.idadeMax)) + "</div>" +
-      '<div style="margin-top:12px"><div class="va-rot" style="margin-bottom:4px">Idade do estoque</div>' + c.faixas.map(function (f, i) {
+      '<div style="margin-top:12px"><div class="va-rot" style="margin-bottom:4px">Há quanto tempo estão abertas</div>' + c.faixas.map(function (f, i) {
         return '<div style="display:flex;align-items:center;gap:8px;margin:6px 0;font-size:12.5px"><span style="width:86px;color:var(--tx2)">' + f.rot + '</span><div class="va-barra" style="flex:1"><i style="width:' + (f.q / maxF * 100) + "%;background:" + corF[i] + '"></i></div><b style="width:34px;text-align:right">' + fmtInt(f.q) + "</b></div>";
       }).join("") + "</div>" +
       (e.maisAntigas.length ? '<div style="margin-top:12px"><div class="va-rot" style="margin-bottom:4px">Mais antigas em andamento</div><table><tbody>' + e.maisAntigas.map(function (s) {
@@ -1490,25 +1633,36 @@
       ? '<div class="va-palco" data-palco="1">' + cena(c.etapas) + '<div style="position:absolute;bottom:12px;left:18px;z-index:3;font-size:11px;color:#8d8a9f">Passe o mouse para girar a cena' + (c.etapas.length > 8 ? " · mostrando 8 de " + c.etapas.length + " etapas (todas no modo Fluxo)" : "") + "</div></div>"
       : fluxo2d(c.etapas);
     var rank = c.etapas.slice().sort(function (x, y) { return y.part - x.part; });
-    var tabEtapas = c.etapas.length ? '<div style="overflow-x:auto;margin-top:14px"><table><thead><tr><th>Etapa</th><th class="num">Paradas</th><th class="num">Vencidas</th><th class="num">Idade das paradas</th><th class="num" title="' + esc(DEF.etapaTempo[2]) + '">Mediana</th><th class="num">P85</th><th class="num">No prazo</th><th class="num">Retorno</th><th>Mais paradas com</th><th style="width:150px" title="' + esc(DEF.etapaPart[2]) + '">% do tempo</th><th></th></tr></thead><tbody>' + rank.map(function (x) {
+    var tabEtapas = c.etapas.length ? '<div style="overflow-x:auto;margin-top:14px"><table><thead><tr><th>Etapa</th><th class="num">Paradas</th><th class="num">Vencidas</th><th class="num">Idade das paradas</th><th class="num" title="' + esc(DEF.etapaTempo[2]) + '">Mediana</th><th class="num">P85</th><th class="num">No prazo</th><th class="num">Retorno</th><th>Com quem está</th><th style="width:150px" title="' + esc(DEF.etapaPart[2]) + '">% do tempo</th><th></th></tr></thead><tbody>' + rank.map(function (x) {
       var cor = x.part >= 0.35 ? "var(--cr)" : x.part >= 0.2 ? "var(--at)" : "var(--ctx)";
-      return '<tr class="' + (S.etapaSel === x.nome ? "sel" : "") + '"><td><button class="va-lk" data-etapa="' + esc(x.nome) + '">' + esc(x.nome) + '</button></td><td class="num">' + fmtInt(x.abertas) + '</td><td class="num"' + (x.vencidas ? ' style="color:var(--cr-tx);font-weight:600"' : "") + ">" + fmtInt(x.vencidas) + '</td><td class="num">' + fmtDur(x.idadeMed) + '</td><td class="num">' + ind(fmtDur(x.med), x.concluidas) + '</td><td class="num">' + fmtDur(x.p85) + '</td><td class="num">' + ind(fmtPct(x.pctPrazo), x.nPrazo) + '</td><td class="num">' + ind(fmtPct(x.pctRetorno), x.passagens) + "</td><td>" + esc(x.respTop || "—") + '</td><td><div style="display:flex;align-items:center;gap:6px"><div class="va-barra" style="flex:1"><i style="width:' + Math.max(3, x.part * 100) + "%;background:" + cor + '"></i></div><span style="width:34px;text-align:right">' + fmtPct(x.part) + '</span></div></td><td class="num">' + (x.abertas ? '<button class="va-btn mini" data-acao="ver-etapa" data-nome="' + esc(x.nome) + '" title="Ver as solicitações paradas nesta etapa">Ver</button>' : "") + "</td></tr>";
-    }).join("") + '</tbody></table></div><div class="va-sub" style="margin-top:6px">Ordenada pela participação no tempo total (concluídas no período + tarefas paradas). Mediana, P85 e no prazo: tarefas concluídas no período.</div>' : "";
+      return '<tr class="' + (S.etapaSel === x.nome ? "sel" : "") + '"><td><button class="va-lk" data-etapa="' + esc(x.nome) + '">' + esc(x.nome) + "</button>" + (x.solicitante ? ' <span class="va-sol" title="' + esc(DEF.etapaSol[1]) + '">solicitante</span>' : "") + '</td><td class="num">' + fmtInt(x.abertas) + '</td><td class="num"' + (x.vencidas ? ' style="color:var(--cr-tx);font-weight:600"' : "") + ">" + fmtInt(x.vencidas) + '</td><td class="num">' + fmtDur(x.idadeMed) + '</td><td class="num">' + ind(fmtDur(x.med), x.concluidas) + '</td><td class="num">' + fmtDur(x.p85) + '</td><td class="num">' + ind(fmtPct(x.pctPrazo), x.nPrazo) + '</td><td class="num">' + ind(fmtPct(x.pctRetorno), x.passagens) + "</td><td>" + esc(x.respTop || "—") + '</td><td><div style="display:flex;align-items:center;gap:6px"><div class="va-barra" style="flex:1"><i style="width:' + Math.max(3, x.part * 100) + "%;background:" + cor + '"></i></div><span style="width:34px;text-align:right">' + fmtPct(x.part) + '</span></div></td><td class="num">' + (x.abertas ? '<button class="va-btn mini" data-acao="ver-etapa" data-nome="' + esc(x.nome) + '" title="Ver as solicitações paradas nesta etapa">Ver</button>' : "") + "</td></tr>";
+    }).join("") + '</tbody></table></div><div class="va-sub" style="margin-top:6px">Ordenada pela participação no tempo total (concluídas no período + tarefas paradas). Paradas e vencidas contam solicitações. Mediana, P85 e no prazo: tarefas concluídas no período. Etapas do solicitante: tempo de espera por quem abriu a solicitação.</div>' : "";
     var secEtapas = '<section class="va-card" style="margin-top:16px">' + cabFluxo + vis + tabEtapas + "</section>";
 
     // Linha 4: resultado das concluídas + carga por analista
     var maxR = c.resultados.length ? c.resultados[0].q : 1;
-    var resultados = '<section class="va-card"><h2>Resultado das concluídas</h2><div class="va-sub" style="margin-bottom:8px">' + fmtInt(a.concluidas) + " concluídas no período</div>" + (c.resultados.length ? c.resultados.slice(0, 8).map(function (r, i) {
+    var avHtml = "";
+    if (c.avaliacao) {
+      var maxN = Math.max(1, Math.max.apply(null, c.avaliacao.niveis.map(function (x) { return x.q; })));
+      avHtml = '<section class="va-card"><h2>Avaliação do atendimento</h2><div class="va-sub" style="margin-bottom:8px">' + (a.notaMed == null ? "Nenhuma avaliação no período" : "Média " + fmtNum(a.notaMed) + " de " + c.avaliacao.max + " · " + a.notas.length + " respostas · " + fmtPct(a.pctBom) + " nas duas notas mais altas") + "</div>" +
+        c.avaliacao.niveis.map(function (x) {
+          var cor = x.n >= 0.8 * c.avaliacao.max ? "var(--ok)" : x.n >= 0.6 * c.avaliacao.max ? "var(--ctx)" : x.n >= 0.4 * c.avaliacao.max ? "var(--at)" : "var(--cr)";
+          return '<div style="display:grid;grid-template-columns:minmax(0,1.2fr) 1fr 40px 44px;gap:8px;align-items:center;margin:7px 0;font-size:12.5px"><span>' + esc(x.rot) + (x.rot !== String(x.n) ? ' <span style="color:var(--tx3)">(' + x.n + ")</span>" : "") + '</span><div class="va-barra"><i style="width:' + (x.q / maxN * 100) + "%;background:" + cor + '"></i></div><b class="num">' + fmtInt(x.q) + '</b><span class="num" style="color:var(--tx2)">' + fmtPct(a.notas.length ? x.q / a.notas.length : null) + "</span></div>";
+        }).join("") + '<div class="va-sub" style="margin-top:6px">Concluídas no período. Para ver a nota por tipo, polo ou outro campo, use a coluna "Nota média" em "Do que tratam as solicitações".</div></section>';
+    }
+    var resultados = c.resultados.length < 2 ? "" : '<section class="va-card"><h2>Resultado das concluídas</h2><div class="va-sub" style="margin-bottom:8px">' + fmtInt(a.concluidas) + " concluídas no período</div>" + (c.resultados.length ? c.resultados.slice(0, 8).map(function (r, i) {
       return '<div style="display:grid;grid-template-columns:minmax(0,1.4fr) 1fr 40px 44px;gap:8px;align-items:center;margin:7px 0;font-size:12.5px"><span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="' + esc(r.valor) + '">' + esc(r.valor) + '</span><div class="va-barra"><i style="width:' + (r.q / maxR * 100) + "%;background:" + (i ? "var(--ctx)" : "var(--acc)") + '"></i></div><b class="num">' + fmtInt(r.q) + '</b><span class="num" style="color:var(--tx2)">' + fmtPct(r.pct) + "</span></div>";
     }).join("") : '<div class="va-sub">Nenhuma conclusão no período.</div>') + "</section>";
-    var analistas = '<section class="va-card"><h2>Carga por analista</h2><div class="va-sub" style="margin-bottom:8px">Tarefas concluídas no período e paradas agora. Volume não mede desempenho: compare com o tipo de demanda. Na versão final, visível só para o grupo "' + esc(CFG.grupoRestrito + proc.nome) + '".</div>' + (c.analistas.length ? '<table><thead><tr><th>Analista</th><th class="num">Concl.</th><th class="num">Paradas</th><th class="num">Mediana</th><th class="num">No prazo</th></tr></thead><tbody>' + c.analistas.slice(0, 12).map(function (x) {
+    var analistas = '<section class="va-card"><h2>Carga por analista</h2><div class="va-sub" style="margin-bottom:8px">Tarefas da equipe concluídas no período e paradas agora (sem etapas do solicitante e sem fila de grupo). Volume não mede desempenho: compare com o tipo de demanda. Na versão final, visível só para o grupo "' + esc(CFG.grupoRestrito + proc.nome) + '".</div>' + (c.analistas.length ? '<table><thead><tr><th>Analista</th><th class="num">Concl.</th><th class="num">Paradas</th><th class="num">Mediana</th><th class="num">No prazo</th></tr></thead><tbody>' + c.analistas.slice(0, 12).map(function (x) {
       return "<tr><td>" + esc(x.nome) + '</td><td class="num">' + fmtInt(x.concluidas) + '</td><td class="num">' + fmtInt(x.abertas) + '</td><td class="num">' + ind(fmtDur(x.med), x.concluidas) + '</td><td class="num">' + ind(fmtPct(x.pctPrazo), x.nPrazo) + "</td></tr>";
     }).join("") + "</tbody></table>" : '<div class="va-sub">Nenhuma tarefa de analista no período.</div>') +
+      (c.filaN ? '<div class="va-sub" style="margin-top:8px">' + plural(c.filaN, "tarefa aberta está", "tarefas abertas estão") + " na fila de grupo, sem responsável definido.</div>" : "") +
       (c.tecnicas.n ? '<div class="va-sub" style="margin-top:8px">Fora do ranking: ' + c.tecnicas.n + " tarefas de contas técnicas (" + esc(Object.keys(c.tecnicas.contas).join(", ")) + ").</div>" : "") + "</section>";
+    var blocos = [avHtml, resultados, analistas].filter(Boolean);
 
     raiz.innerHTML = '<div class="va-wrap">' + cab + status + barraFiltros + alertas + insightsHtml + secKpis +
       '<div class="va-l2">' + secGraf + secEstoque + "</div>" + secEtapas +
-      '<div class="va-l11">' + resultados + analistas + "</div>" +
+      (blocos.length === 3 ? '<div class="va-l11">' + blocos[0] + blocos[1] + "</div>" + '<div style="margin-top:16px">' + blocos[2] + "</div>" : '<div class="va-l11">' + blocos.join("") + "</div>") +
       assuntosHtml(c) + tabelaHtml() + definicoesHtml() + adminHtml() + "</div>" + toastHtml();
   }
 
@@ -1526,14 +1680,15 @@
     if (!S.campoAba || !cs.some(function (x) { return x.campo === S.campoAba; })) S.campoAba = cs[0].campo;
     var abas = cs.map(function (x) { return '<button class="va-btn mini' + (x.campo === S.campoAba ? " on" : "") + '" data-campo-aba="' + esc(x.campo) + '">' + esc(x.rotulo) + "</button>"; }).join("");
     var d = distribuicao(S.campoAba), max = d.length ? d[0].q : 1, top = d.slice(0, 10);
-    var grid = "display:grid;grid-template-columns:minmax(140px,2fr) 3fr 60px 60px 90px 80px;gap:10px;align-items:center";
+    var temNota = !!S.aval[flow];
+    var grid = "display:grid;grid-template-columns:minmax(140px,2fr) 3fr 60px 60px 90px 80px" + (temNota ? " 80px" : "") + ";gap:10px;align-items:center";
     var linhas = top.map(function (x) {
       var sel = S.filtros[S.campoAba] === x.valor;
-      return '<button data-valor="' + esc(x.valor) + '" aria-pressed="' + !!sel + '" style="' + grid + ";width:100%;padding:7px 8px;border-radius:10px;border:1px solid " + (sel ? "var(--acc)" : "transparent") + ";background:" + (sel ? "var(--acc-bg)" : "transparent") + ';color:var(--tx);font:13px Inter,Segoe UI,sans-serif;text-align:left;cursor:pointer"><span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="' + esc(x.valor) + '">' + esc(x.valor) + '</span><span class="va-barra"><i style="width:' + (x.q / max * 100) + '%;background:var(--acc)"></i></span><b class="num">' + fmtInt(x.q) + '</b><span class="num" style="color:var(--tx2)">' + fmtPct(x.pct) + '</span><span class="num" style="color:var(--tx2)">' + ind(fmtDur(x.lead), x.nLead) + '</span><span class="num" style="color:' + (x.pctAtraso ? "var(--cr-tx)" : "var(--tx2)") + '">' + fmtPct(x.pctAtraso) + "</span></button>";
+      return '<button data-valor="' + esc(x.valor) + '" aria-pressed="' + !!sel + '" style="' + grid + ";width:100%;padding:7px 8px;border-radius:10px;border:1px solid " + (sel ? "var(--acc)" : "transparent") + ";background:" + (sel ? "var(--acc-bg)" : "transparent") + ';color:var(--tx);font:13px Inter,Segoe UI,sans-serif;text-align:left;cursor:pointer"><span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="' + esc(x.valor) + '">' + esc(x.valor) + '</span><span class="va-barra"><i style="width:' + (x.q / max * 100) + '%;background:var(--acc)"></i></span><b class="num">' + fmtInt(x.q) + '</b><span class="num" style="color:var(--tx2)">' + fmtPct(x.pct) + '</span><span class="num" style="color:var(--tx2)">' + ind(fmtDur(x.lead), x.nLead) + '</span><span class="num" style="color:' + (x.pctAtraso ? "var(--cr-tx)" : "var(--tx2)") + '">' + fmtPct(x.pctAtraso) + "</span>" + (temNota ? '<span class="num">' + (x.nota == null ? '<span style="color:var(--tx3)">–</span>' : ind(fmtNum(x.nota), x.nNota)) + "</span>" : "") + "</button>";
     }).join("");
     var resto = d.length > 10 ? '<div class="va-sub" style="margin-top:6px">+ ' + (d.length - 10) + " outros valores (todos no Excel)</div>" : "";
     return '<section class="va-card" style="margin-top:16px"><div style="display:flex;flex-wrap:wrap;justify-content:space-between;gap:10px;align-items:baseline"><div><h2>Do que tratam as solicitações</h2><div class="va-sub">Entradas no período (' + esc(rotuloPeriodo()) + ') · clique num valor para filtrar o painel inteiro</div></div><div role="group" aria-label="Campo analisado" style="display:flex;flex-wrap:wrap;gap:6px">' + abas + "</div></div>" +
-      '<div style="' + grid + ';padding:10px 8px 4px;font-size:11px;color:var(--tx2)"><span>Valor</span><span></span><span class="num">Qtd.</span><span class="num">%</span><span class="num">Lead time med.</span><span class="num">Com vencida</span></div>' +
+      '<div style="' + grid + ';padding:10px 8px 4px;font-size:11px;color:var(--tx2)"><span>Valor</span><span></span><span class="num">Qtd.</span><span class="num">%</span><span class="num">Lead time med.</span><span class="num">Com vencida</span>' + (temNota ? '<span class="num" title="' + esc(DEF.avaliacao[2]) + '">Nota média</span>' : "") + '</div>' +
       (linhas || '<div class="va-sub" style="padding:8px">Nenhuma entrada no período.</div>') + resto + nums + "</section>";
   }
 
