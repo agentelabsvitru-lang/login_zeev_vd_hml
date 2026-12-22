@@ -1,6 +1,6 @@
-// Painel Vitru na tela "Iniciar aplicativos" do Zeev (v2.5 - solicitações, pendências, detalhe e entrada pela tela inicial)
+// Painel Vitru na tela "Iniciar aplicativos" do Zeev (v2.6 - coluna Ação com Atender; solicitações, pendências, detalhe e entrada pela tela inicial)
 // Carregar em Configurar > Personalização > Código customizado:
-// <script src="https://agentelabsvitru-lang.github.io/login_zeev_vd_hml/painel-vitru-home.js?v=13" defer></script>
+// <script src="https://agentelabsvitru-lang.github.io/login_zeev_vd_hml/painel-vitru-home.js?v=14" defer></script>
 // Não carregar junto com tela-inicial-v2.js, tela-inicial-amigavel.js ou painel-tela-inicial.js:
 // eles reescrevem a mesma tela.
 // Depois do login, leva para a tela inicial (/my/services) em vez da página padrão do Zeev
@@ -276,8 +276,9 @@
                 return;
             }
             [t.instance.id, t.instance.masterInstanceId].forEach(function (id) {
-                if (id && idsAtivas[id]) {
-                    instComigo[id] = true;
+                // Guarda a tarefa (a atrasada tem preferência) para o botão "Atender"
+                if (id && idsAtivas[id] && (!instComigo[id] || (t.late && !instComigo[id].late))) {
+                    instComigo[id] = t;
                 }
             });
         });
@@ -331,7 +332,7 @@
                 } else {
                     st = "aguardando";
                 }
-                return { i: i, st: st };
+                return { i: i, st: st, tarefa: st === "comigo" ? instComigo[i.id] : null };
             })
             .sort(function (a, b) { return tempo(b.i.startDateTime) - tempo(a.i.startDateTime); });
 
@@ -457,6 +458,9 @@
                     '<div class="vh-t-sub">Aberta ' + haDias(i.startDateTime) + "</div></td>" +
                 "<td><div>" + esc(etapa) + "</div>" + (quem ? '<div class="vh-t-sub">' + esc(quem) + "</div>" : "") + "</td>" +
                 '<td><span class="vh-st ' + st[1] + '">' + st[0] + "</span></td>" +
+                '<td class="vh-t-acao">' + (l.tarefa
+                    ? '<a class="vh-btn vh-btn-mini" href="' + esc(l.tarefa.taskLink || "/my/tasks") + '">Atender</a>'
+                    : '<span class="vh-t-sub">—</span>') + "</td>" +
             "</tr>";
         }).join("");
 
@@ -464,7 +468,7 @@
             '<div class="vh-box-topo"><h3>Minhas solicitações recentes</h3><a class="vh-link" href="/report/my">Ver todas →</a></div>' +
             '<div class="vh-abas" role="tablist" aria-label="Filtrar solicitações">' + abas + "</div>" +
             (linhas
-                ? '<div class="vh-tabela-box"><table class="vh-tabela"><thead><tr><th>Protocolo</th><th>Serviço</th><th>Etapa atual</th><th>Status</th></tr></thead><tbody>' + linhas + "</tbody></table></div>"
+                ? '<div class="vh-tabela-box"><table class="vh-tabela"><thead><tr><th>Protocolo</th><th>Serviço</th><th>Etapa atual</th><th>Status</th><th>Ação</th></tr></thead><tbody>' + linhas + "</tbody></table></div>"
                 : '<p class="vh-vazio">Nenhuma solicitação neste filtro.</p>') +
         "</section>";
     }
@@ -795,11 +799,13 @@
             P + " .vh-aba span{opacity:.7}",
             P + " .vh-aba[aria-selected=true]{background:var(--vh-navy);color:#fff;border-color:var(--vh-navy)}",
             P + " .vh-tabela-box{overflow-x:auto;margin:0 -24px}",
-            P + " .vh-tabela{width:100%;min-width:620px;border-collapse:collapse;font-size:14px}",
+            P + " .vh-tabela{width:100%;min-width:720px;border-collapse:collapse;font-size:14px}",
             P + " .vh-tabela th{text-align:left;font-size:12px;letter-spacing:.06em;text-transform:uppercase;color:var(--vh-cinza);font-weight:600;padding:8px 12px 10px}",
             P + " .vh-tabela td{padding:14px 12px;border-top:1px solid var(--vh-linha);vertical-align:middle}",
             P + " .vh-tabela th:first-child," + P + " .vh-tabela td:first-child{padding-left:24px;width:110px}",
-            P + " .vh-tabela th:last-child," + P + " .vh-tabela td:last-child{padding-right:24px;width:150px}",
+            P + " .vh-tabela th:last-child," + P + " .vh-tabela td:last-child{padding-right:24px;width:120px}",
+            P + " .vh-tabela th:nth-last-child(2)," + P + " .vh-tabela td:nth-last-child(2){width:150px}",
+            P + " .vh-btn.vh-btn-mini{display:inline-flex;width:auto;min-height:34px;margin:0;padding:7px 18px;font-size:13px;border-radius:8px;white-space:nowrap}",
             P + " .vh-t-prot a{font-weight:600;color:var(--vh-navy);text-decoration:none;font-variant-numeric:tabular-nums}",
             P + " .vh-t-serv{font-weight:600;color:var(--vh-navy);text-decoration:none}",
             P + " .vh-t-serv:hover," + P + " .vh-t-prot a:hover{text-decoration:underline;color:var(--vh-navy)}",
