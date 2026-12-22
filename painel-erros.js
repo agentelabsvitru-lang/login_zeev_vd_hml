@@ -1,10 +1,11 @@
-// Central de erros Zeev (v0.1 - teste em homologação)
+// Central de erros Zeev (v0.2 - teste em homologação)
+// v0.2: espera a lista de logs ser desenhada pela Zeev antes de ler (na v0.1 lia cedo demais e não achava os arquivos).
 // Automação de Processos Vitru
 // Substitui a lista da tela "Logs de erro" (/manage/errorlog) por um painel com erros agrupados,
 // explicação em português, gráficos de monitoramento, filtros e relatório em Excel e PDF.
 // O botão "Lista clássica" volta para a tela original da Zeev a qualquer momento.
 // Carregar no Código customizado:
-//   <script src="https://agentelabsvitru-lang.github.io/login_zeev_vd_hml/painel-erros.js?v=1" defer></script>
+//   <script src="https://agentelabsvitru-lang.github.io/login_zeev_vd_hml/painel-erros.js?v=2" defer></script>
 //
 // SEGURANÇA: este arquivo é público (GitHub Pages). Nunca coloque token aqui.
 // Tudo roda com a sessão de quem está logado: só quem já abre a tela de logs da Zeev vê o painel.
@@ -24,7 +25,7 @@
   if (window.top !== window) return;
   if (window.VitruErros) return;
 
-  var VERSAO = "0.1";
+  var VERSAO = "0.2";
   var HML = /hml/i.test(location.host);
   var AMB = HML ? "Homologação" : "Produção";
   var CH = "vitru-erros:" + location.host + ":";
@@ -101,27 +102,46 @@
 
   // ---------------- lista de arquivos (tela da própria Zeev, escondida) ----------------
   var iframeLista = null;
-  function abrirIframe(url) {
-    return new Promise(function (ok, ko) {
-      if (!iframeLista) {
-        iframeLista = document.createElement("iframe");
-        iframeLista.setAttribute("aria-hidden", "true"); iframeLista.tabIndex = -1;
-        iframeLista.style.cssText = "position:absolute;width:1px;height:1px;left:-9999px;top:0;border:0;visibility:hidden";
-        document.body.appendChild(iframeLista);
-      }
-      var t = setTimeout(function () { ko(new Error("A tela de logs da Zeev não respondeu a tempo.")); }, 30000);
-      iframeLista.onload = function () { clearTimeout(t); ok(iframeLista); };
-      if (url) iframeLista.src = url;
-    });
+  // Espera a tela escondida terminar de carregar: a marca some quando a página é trocada,
+  // e a lista precisa estar desenhada (a Zeev preenche a tabela depois do evento load).
+  async function esperarLista() {
+    for (var i = 0; i < 100; i++) {
+      await espera(300);
+      var w = null, d = null;
+      try { w = iframeLista.contentWindow; d = iframeLista.contentDocument; } catch (e) {}
+      if (!w || !d || w.__veMarca || d.readyState !== "complete" || !/errorlog/i.test(d.location.pathname)) continue;
+      if (d.querySelector('[onclick*="getPreview"]')) { await espera(200); return; }
+      if (i > 20 && d.body && /log/i.test(d.title)) return;
+    }
+    throw new Error("A tela de logs da Zeev não respondeu a tempo.");
   }
-  function irPagina(p) {
-    var w = iframeLista.contentWindow, prom = abrirIframe(null);
+  function marcar() { try { iframeLista.contentWindow.__veMarca = 1; } catch (e) {} }
+  async function abrirIframe(url) {
+    if (!iframeLista) {
+      iframeLista = document.createElement("iframe");
+      iframeLista.setAttribute("aria-hidden", "true"); iframeLista.tabIndex = -1;
+      iframeLista.style.cssText = "position:absolute;width:1px;height:1px;left:-9999px;top:0;border:0;visibility:hidden";
+      document.body.appendChild(iframeLista);
+    }
+    marcar();
+    iframeLista.src = url;
+    await esperarLista();
+  }
+  // A troca de página da Zeev é feita sem recarregar a tela (só a tabela muda),
+  // então espera a lista de arquivos ficar diferente da anterior.
+  async function irPagina(p) {
+    var w = iframeLista.contentWindow, antes = lerLinhas().map(function (f) { return f.nome; }).join("|");
     try { w.eval("tbl.setPage(" + (+p) + ")"); }
     catch (e) {
       try { var sc = w.document.createElement("script"); sc.textContent = "tbl.setPage(" + (+p) + ")"; w.document.body.appendChild(sc); }
-      catch (e2) { return Promise.reject(new Error("Não consegui mudar de página na lista de logs da Zeev.")); }
+      catch (e2) { throw new Error("Não consegui mudar de página na lista de logs da Zeev."); }
     }
-    return prom;
+    for (var i = 0; i < 100; i++) {
+      await espera(300);
+      var agora = lerLinhas().map(function (f) { return f.nome; }).join("|");
+      if (agora && agora !== antes) { await espera(150); return; }
+    }
+    throw new Error("A lista de logs da Zeev não mudou de página a tempo.");
   }
   function lerLinhas() {
     var d = iframeLista.contentDocument, out = [];
