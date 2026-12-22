@@ -1,4 +1,4 @@
-// Painel de analytics de processos no Zeev (v0.16 - teste em homologação)
+// Painel de analytics de processos no Zeev (v0.17 - teste em homologação)
 // Automação de Processos Vitru
 // Abre em qualquer tela do Zeev pelo endereço com #analytics, por exemplo:
 //   https://hmlvitru.zeev.it/my/services#analytics
@@ -8,11 +8,17 @@
 //   https://hmlvitru.zeev.it/my/services#analytics=106&admin
 //   (o modo admin só organiza a tela; não é controle de acesso)
 // Carregar no Código customizado:
-//   <script src="https://agentelabsvitru-lang.github.io/login_zeev_vd_hml/painel-analytics.js?v=16" defer></script>
+//   <script src="https://agentelabsvitru-lang.github.io/login_zeev_vd_hml/painel-analytics.js?v=17" defer></script>
 //
 // SEGURANÇA: este arquivo é público (GitHub Pages). Nunca coloque token aqui.
 // Nesta versão de teste, a API é chamada com a sessão de quem está logado,
 // então cada pessoa vê só o que o Zeev já permite que ela veja.
+//
+// O QUE MUDOU NA v0.17
+// - Nomes dos usuários pela API oficial (GET /api/2/users/{id}?$select=name, item API-017 do Diretório de APIs):
+//   códigos que não aparecem nas tarefas são consultados um a um (até 60 por carga) e guardados neste navegador.
+// - Campos do formulário pela API oficial (GET /api/2/flows/{id}/design/form, API-083): rótulo, tipo e etapa de
+//   cada campo. Listas e caixas de seleção viram os "Sugeridos". Se a API recusar, volta a ler a tela da Zeev.
 //
 // O QUE MUDOU NA v0.16
 // - Campos de usuário (ex.: "Analista designado") guardam o código do usuário na Zeev. O painel troca o código
@@ -118,7 +124,7 @@
 
   // ======================= CONFIGURAÇÃO =======================
   var CFG = {
-    versao: "0.16-teste",
+    versao: "0.17-teste",
     gatilho: "#analytics",
     // Processos que já aparecem no seletor. Outros podem ser abertos pelo campo "Código"
     // ou pelo endereço #analytics=CODIGO, e ficam guardados neste navegador.
@@ -572,12 +578,59 @@
     });
   }
 
+  // Campos do formulário pela API oficial de design (rótulo, tipo, etapa). Fica guardado por 7 dias.
+  async function camposDoDesign(proc) {
+    var chave = CHAVE + ":design:" + proc.flowId, lst = null;
+    try { var c = JSON.parse(localStorage.getItem(chave) || "null"); if (c && Date.now() - c.em < 7 * DIA) lst = c.l; } catch (e) {}
+    if (!lst) {
+      try {
+        var r = await fetch("/api/2/flows/" + proc.flowId + "/design/form", { credentials: "same-origin", headers: { Accept: "application/json" } });
+        if (!r.ok) return false;
+        var j = await r.json();
+        if (!Array.isArray(j) || !j.length) return false;
+        lst = j.filter(function (f) { return f && f.name && !/arquivo/i.test(f.typeName || ""); }).map(function (f) {
+          return { campo: String(f.name).replace(/^inp/, ""), rotulo: String(f.label || f.name).trim().replace(/[:*?]\s*$/, ""), tipo: f.typeName || "", grupo: f.groupName || "", integ: f.integrationName || "" };
+        });
+        try { localStorage.setItem(chave, JSON.stringify({ em: Date.now(), l: lst })); } catch (e) {}
+      } catch (e) { return false; }
+    }
+    var grade = S.gradeCampos[proc.flowId] || [];
+    S.todosCampos[proc.flowId] = lst.filter(function (x) { return grade.indexOf(x.campo) < 0; });
+    S.design = S.design || {};
+    S.design[proc.flowId] = lst;
+    return true;
+  }
+  function ehSelecao(f) { return /sele[cç][aã]o|op[cç][aã]o|radio|lista|checkbox|combo/i.test(f.tipo || ""); }
+
+  // Códigos de usuário que não apareceram nas tarefas: consulta o nome na API oficial (até 60 por carga).
+  async function buscarNomesUsuarios() {
+    var faltam = {};
+    try { var cache = JSON.parse(localStorage.getItem(CHAVE + ":usuarios") || "{}"); Object.keys(cache).forEach(function (k) { if (!S.usuarios[k]) S.usuarios[k] = cache[k]; }); } catch (e) {}
+    (S.camposUsuarioCand || []).forEach(function (k) {
+      S.sol.forEach(function (s) { var v = s.camposOrig && s.camposOrig[k]; if (v && /^\d+$/.test(v) && !S.usuarios[v]) faltam[v] = 1; });
+    });
+    var ids = Object.keys(faltam).slice(0, 60), novos = {};
+    if (!ids.length) return !!Object.keys(S.usuarios).length;
+    for (var i = 0; i < ids.length; i++) {
+      try {
+        var r = await fetch("/api/2/users/" + encodeURIComponent(ids[i]) + "?$select=name", { credentials: "same-origin", headers: { Accept: "application/json" } });
+        if (r.status === 401 || r.status === 403) break; // sem permissão para consultar pessoas: fica o código
+        if (r.ok) { var j = await r.json(); if (j && j.name) { S.usuarios[ids[i]] = j.name; novos[ids[i]] = j.name; } }
+      } catch (e) {}
+      await espera(120);
+    }
+    try { var c2 = JSON.parse(localStorage.getItem(CHAVE + ":usuarios") || "{}"); Object.keys(novos).forEach(function (k) { c2[k] = novos[k]; }); localStorage.setItem(CHAVE + ":usuarios", JSON.stringify(c2)); } catch (e) {}
+    return true;
+  }
+
   // Campo cujo valor é o código de um usuário da Zeev: troca pelo nome nas solicitações carregadas.
   function traduzirUsuarios() {
     var cont = {};
     S.sol.forEach(function (s) {
+      if (!s.camposOrig) s.camposOrig = {};
       Object.keys(s.campos).forEach(function (k) {
-        var v = valorCampo(s, k);
+        if (s.camposOrig[k] === undefined) s.camposOrig[k] = valorCampo(s, k);
+        var v = s.camposOrig[k];
         if (!v) return;
         var c = cont[k] || (cont[k] = { n: 0, num: 0, ok: 0 });
         c.n++;
@@ -585,11 +638,14 @@
       });
     });
     var nomesCampo = /analista|respons|usuario|usu[aá]rio|gestor|executor|aprovador|atendente|designad|colaborador|lider|coordenador/i;
-    var alvo = Object.keys(cont).filter(function (k) { var c = cont[k]; return c.num === c.n && c.n > 0 && (c.ok / c.n >= 0.5 || (nomesCampo.test(k) && c.ok > 0)); });
+    var dz = (S.design || {})[(lista()[S.proc] || {}).flowId] || [];
+    var pareceUsuario = function (k) { var f = dz.find(function (x) { return x.campo === k; }); return nomesCampo.test(k) || (f && (nomesCampo.test(f.rotulo) || /analista|usu[aá]rio|pessoa|respons|colaborador/i.test(f.integ))); };
+    S.camposUsuarioCand = Object.keys(cont).filter(function (k) { var c = cont[k]; return c.num === c.n && c.n > 0 && (c.ok > 0 || pareceUsuario(k)); });
+    var alvo = Object.keys(cont).filter(function (k) { var c = cont[k]; return c.num === c.n && c.n > 0 && (c.ok / c.n >= 0.5 || (pareceUsuario(k) && c.ok > 0)); });
     S.camposUsuario = alvo;
     alvo.forEach(function (k) {
       S.sol.forEach(function (s) {
-        var v = valorCampo(s, k);
+        var v = s.camposOrig[k];
         if (v && /^\d+$/.test(v)) s.campos[k] = S.usuarios[v] || "Usuário " + v;
       });
     });
@@ -1198,6 +1254,7 @@
       try {
         if (CFG.descobertaAutomatica && !S.descobertos[proc.flowId]) {
           try { S.descobertos[proc.flowId] = await descobrirCampos(proc, de, agora); } catch (e) { S.descobertos[proc.flowId] = []; }
+          await camposDoDesign(proc);
         }
         S.brutos = await buscarRelatorio(proc, de, agora);
         S.fonte = "Relatório (" + CFG.urlRelatorio + ")";
@@ -1212,6 +1269,7 @@
       S.histMapa = camposHistorico(S.gradeCampos[proc.flowId] || []);
       S.sol = normalizar(S.brutos);
       traduzirUsuarios();
+      if (await buscarNomesUsuarios()) traduzirUsuarios();
       papelEtapas();
       S.consultadoEm = new Date();
       var auto = modoAutomatico(proc.flowId);
@@ -2229,6 +2287,9 @@
     var flow = lista()[S.proc].flowId, avc = S.aval[flow] || {};
     // Sugeridos: campos de categoria detectados (sem a própria avaliação, que já é a medida "Nota média").
     var sug = camposDoProcesso(flow).filter(function (x) { return x.campo !== avc.nota && x.campo !== avc.rotulo; });
+    ((S.design || {})[flow] || []).forEach(function (f) { if (ehSelecao(f) && !sug.some(function (x) { return x.campo === f.campo; }) && (S.gradeCampos[flow] || []).indexOf(f.campo) < 0) sug.push({ campo: f.campo, rotulo: f.rotulo }); });
+    // Rótulos da tela no lugar dos nomes técnicos
+    sug = sug.map(function (x) { var f = ((S.design || {})[flow] || []).find(function (d) { return d.campo === x.campo; }); return f ? { campo: x.campo, rotulo: f.rotulo } : x; });
     // Todos: cada campo do formulário do processo, com o rótulo da tela. A pessoa escolhe qualquer um.
     var todos = (S.todosCampos[flow] || []).slice();
     sug.forEach(function (x) { if (!todos.some(function (t) { return t.campo === x.campo; })) todos.push(x); });
