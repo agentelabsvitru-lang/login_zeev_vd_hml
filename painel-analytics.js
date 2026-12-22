@@ -1,4 +1,4 @@
-// Painel de analytics de processos no Zeev (v0.13 - teste em homologação)
+// Painel de analytics de processos no Zeev (v0.14 - teste em homologação)
 // Automação de Processos Vitru
 // Abre em qualquer tela do Zeev pelo endereço com #analytics, por exemplo:
 //   https://hmlvitru.zeev.it/my/services#analytics
@@ -8,11 +8,22 @@
 //   https://hmlvitru.zeev.it/my/services#analytics=106&admin
 //   (o modo admin só organiza a tela; não é controle de acesso)
 // Carregar no Código customizado:
-//   <script src="https://agentelabsvitru-lang.github.io/login_zeev_vd_hml/painel-analytics.js?v=13" defer></script>
+//   <script src="https://agentelabsvitru-lang.github.io/login_zeev_vd_hml/painel-analytics.js?v=14" defer></script>
 //
 // SEGURANÇA: este arquivo é público (GitHub Pages). Nunca coloque token aqui.
 // Nesta versão de teste, a API é chamada com a sessão de quem está logado,
 // então cada pessoa vê só o que o Zeev já permite que ela veja.
+//
+// O QUE MUDOU NA v0.14
+// - Etapa = raia + atividade: "GERENTE DE PROCESSOS - Analisar solicitação" e "ANALISTA - Analisar solicitação" deixam
+//   de ser somadas como uma etapa só. Na tela aparece "Gerente de Processos · Analisar solicitação".
+// - Prazo na Equipe: a Zeev não informa quando a tarefa chegou a cada pessoa, então o atraso é da etapa, não do
+//   analista. A coluna mostra "Concluídas após o prazo" (sem % vermelho), e o número abre a lista para conferir.
+// - Abrir o painel sem código (#analytics) mostra primeiro a escolha do processo; nada vem carregado.
+//   Com código (#analytics=219) abre direto, para links compartilhados.
+// - Lista do seletor de processo não é mais cortada pelo topo.
+// - Explorar campos: seleção livre entre todos os campos do formulário do processo (com os rótulos da tela),
+//   não só os sugeridos pelo painel. Vem um exemplo preenchido, que pode ser trocado.
 //
 // O QUE MUDOU NA v0.13
 // - Novo visual para gestão: diagnóstico em uma frase no topo, sinais de vazão, prazo, retrabalho e satisfação,
@@ -96,7 +107,7 @@
 
   // ======================= CONFIGURAÇÃO =======================
   var CFG = {
-    versao: "0.13-teste",
+    versao: "0.14-teste",
     gatilho: "#analytics",
     // Processos que já aparecem no seletor. Outros podem ser abertos pelo campo "Código"
     // ou pelo endereço #analytics=CODIGO, e ficam guardados neste navegador.
@@ -277,9 +288,11 @@
     var p = n.indexOf(" - ");
     return p > -1 ? n.slice(0, p).trim() : "";
   }
+  // "GERENTE DE PROCESSOS - Analisar solicitação" -> "Gerente de Processos · Analisar solicitação"
+  function rotuloEtapa(k) { var r = raiaDe(k); return r ? rotuloRaia(r) + " · " + nomeEtapa(k) : String(k || ""); }
   function rotuloRaia(r) {
     if (!r) return "Outras";
-    return r.split(/\s+/).map(function (w) { return CFG.siglas.test(w) || /\d/.test(w) ? w.toUpperCase() : w.charAt(0).toUpperCase() + w.slice(1).toLowerCase(); }).join(" ");
+    return r.split(/\s+/).map(function (w, i) { if (CFG.siglas.test(w) || /\d/.test(w)) return w.toUpperCase(); w = w.toLowerCase(); return i && /^(de|da|do|das|dos|e|a|o|em|para)$/.test(w) ? w : w.charAt(0).toUpperCase() + w.slice(1); }).join(" ");
   }
   function nomeExecutor(v) {
     if (!v) return null;
@@ -311,6 +324,7 @@
     filtros: {},
     linhas: [""],
     camposAuto: {},
+    todosCampos: {},
     camposNum: {},
     descobertos: {},
     grade: {},
@@ -363,7 +377,7 @@
       else { var sv = salvos(); sv.push({ flowId: id, nome: "Processo " + id }); guardar(sv); }
       i = indiceDoFluxo(id);
     }
-    S.proc = i; S.procAberto = false;
+    S.proc = i; S.procAberto = false; S.semProc = false;
     marcarEndereco(id);
     carregar();
   }
@@ -375,7 +389,9 @@
   }
   function marcarEndereco(id) {
     var adm = location.hash.indexOf("admin") > -1 ? "&admin" : "";
-    history.replaceState(null, "", location.pathname + location.search + CFG.gatilho + "=" + id + adm);
+    // v0.14: o endereço fica só com #analytics, para a próxima abertura começar pela escolha do processo.
+    // Links com código (#analytics=219) continuam abrindo direto.
+    history.replaceState(null, "", location.pathname + location.search + CFG.gatilho + adm);
   }
 
   // Aplicativos com permissão de relatório: agrupa as versões do mesmo nome (cada versão tem um flowId).
@@ -431,7 +447,7 @@
   async function buscarRelatorio(proc, de, ate, camposExtra, progresso) {
     var ids = proc.flowIds && proc.flowIds.length ? proc.flowIds : [proc.flowId], junto = [], trunc = false;
     for (var v = 0; v < ids.length; v++) {
-      var parte = await buscarRelatorioFluxo({ flowId: ids[v], nome: proc.nome }, de, ate, camposExtra, progresso);
+      var parte = await buscarRelatorioFluxo({ flowId: ids[v], nome: proc.nome, chave: proc.flowId }, de, ate, camposExtra, progresso);
       junto = junto.concat(parte);
       if (camposExtra ? parte.truncado : S.truncado) trunc = true;
     }
@@ -440,8 +456,10 @@
   }
   async function buscarRelatorioFluxo(proc, de, ate, camposExtra, progresso) {
     var P = CFG.parametros, todos = [], cheio = false;
-    var cf = camposExtra || (camposManuais(proc.flowId) || []).map(function (c) { return c.campo; });
-    if (!cf.length) cf = S.descobertos[proc.flowId] || [];
+    var fk = proc.chave || proc.flowId;
+    var cf = camposExtra || (camposManuais(fk) || []).map(function (c) { return c.campo; });
+    if (!camposExtra) { var tds = (S.todosCampos[fk] || []).map(function (c) { return c.campo; }); cf = cf.concat(tds.filter(function (n) { return cf.indexOf(n) < 0; })); }
+    if (!cf.length) cf = S.descobertos[fk] || [];
     for (var pg = 1; pg <= CFG.maxPaginas; pg++) {
       var corpo = {};
       corpo[P.fluxo] = proc.flowId;
@@ -525,10 +543,12 @@
           if (Array.isArray(resp) && resp.length === 1) exec = nomeExecutor(resp[0]);
           else if (Array.isArray(resp) && resp.length > 1) fila = resp.length;
         }
-        var etapa = nomeEtapa(pega(t, CAMPOS.tNome)), raia = raiaDe(pega(t, CAMPOS.tNome));
+        var curto = nomeEtapa(pega(t, CAMPOS.tNome)), raia = raiaDe(pega(t, CAMPOS.tNome));
+        // Etapa = raia + atividade, para não juntar atividades de mesmo nome em raias diferentes.
+        var etapa = raia ? raia + " - " + curto : curto;
         return {
           etapa: etapa, inicio: ti, fim: tf, prazo: tp, atrasada: atrasada, executor: exec, aberta: !tf, fila: fila,
-          sistema: CFG.etapasSistema.indexOf(etapa) > -1 || (!!raia && CFG.raiaSistema.test(raia)) || String((t.task && t.task.type) || "").toLowerCase() === "eventstart",
+          sistema: CFG.etapasSistema.indexOf(curto) > -1 || (!!raia && CFG.raiaSistema.test(raia)) || String((t.task && t.task.type) || "").toLowerCase() === "eventstart",
           raia: raia,
           tecnico: !!exec && CFG.contasTecnicas.test(exec),
           porSolicitante: (!!exec && !!solicitante && mesmoNome(exec, solicitante)) || cruza(execIds, reqIds),
@@ -606,10 +626,10 @@
   }
   // Lê os nomes dos campos no formulário de uma solicitação (página de detalhe do próprio Zeev).
   async function descobrirCampos(proc, de, ate) {
-    var chave = CHAVE + ":auto:" + proc.flowId;
+    var chave = CHAVE + ":auto2:" + proc.flowId;
     try {
       var c = JSON.parse(localStorage.getItem(chave) || "null");
-      if (c && c.campos && Date.now() - c.em < 7 * DIA) { (c.grade || []).forEach(function (g) { S.grade[g] = 1; }); return c.campos; }
+      if (c && c.campos && c.todos && Date.now() - c.em < 7 * DIA) { (c.grade || []).forEach(function (g) { S.grade[g] = 1; }); S.todosCampos[proc.flowId] = c.todos; return c.campos; }
     } catch (e) {}
     var P = CFG.parametros, corpo = {};
     corpo[P.fluxo] = proc.flowId; corpo[P.inicioDe] = iso(de); corpo[P.inicioAte] = iso(ate); corpo[P.pagina] = 1; corpo[P.porPagina] = 5;
@@ -619,16 +639,22 @@
     var link = Array.isArray(lote) && lote.length ? lote[0].reportLink : null;
     if (!link) return [];
     var html = await (await fetch(link, { credentials: "same-origin" })).text();
-    var doc = new DOMParser().parseFromString(html, "text/html"), vistos = {}, nomes = [], grade = [];
+    var doc = new DOMParser().parseFromString(html, "text/html"), vistos = {}, nomes = [], grade = [], todos = [];
     doc.querySelectorAll("[xname]").forEach(function (e) {
       var n = String(e.getAttribute("xname")).replace(/^inp/, "");
       if (!n) return;
       if (vistos[n]) { if (grade.indexOf(n) < 0) grade.push(n); return; } // repetido na tela = coluna de tabela
       vistos[n] = 1;
+      // Rótulo da tela: primeira célula da linha do campo no detalhe da Zeev.
+      var tr = e.closest("tr"), rot = tr && tr.children.length ? String(tr.children[0].textContent || "").replace(/\s+/g, " ").trim() : "";
+      if (!rot || rot.length > 80 || tr.children[0].contains(e)) rot = rotuloAuto(n);
+      todos.push({ campo: n, rotulo: rot.replace(/[:*]\s*$/, "") });
       if (!CFG.camposSensiveis.test(n)) nomes.push(n);
     });
     grade.forEach(function (g) { S.grade[g] = 1; });
-    try { localStorage.setItem(chave, JSON.stringify({ em: Date.now(), campos: nomes, grade: grade })); } catch (e) {}
+    todos = todos.filter(function (x) { return grade.indexOf(x.campo) < 0; });
+    S.todosCampos[proc.flowId] = todos;
+    try { localStorage.setItem(chave, JSON.stringify({ em: Date.now(), campos: nomes, grade: grade, todos: todos })); } catch (e) {}
     return nomes;
   }
   var RX_PESSOAL = /^[^\s@]+@[^\s@]+\.[^\s@]+$|^\d{3}\.?\d{3}\.?\d{3}-?\d{2}$|^\(?\d{2}\)?\s?9?\d{4}-?\d{4}$/;
@@ -704,7 +730,8 @@
   function filtrados() { return S.sol.filter(function (s) { return passaFiltros(s); }); }
   function temFiltros() { return Object.keys(S.filtros).length > 0 || S.filtroNota != null; }
   function rotuloCampo(campo) {
-    var c = camposDoProcesso(lista()[S.proc].flowId).find(function (x) { return x.campo === campo; });
+    var fl = lista()[S.proc].flowId;
+    var c = camposDoProcesso(fl).find(function (x) { return x.campo === campo; }) || (S.todosCampos[fl] || []).find(function (x) { return x.campo === campo; });
     return c ? c.rotulo : campo;
   }
   function textoFiltros() {
@@ -940,7 +967,7 @@
     var am = {}, tec = { n: 0, contas: {} }, filaN = 0;
     todos.forEach(function (s) {
       s.tarefas.forEach(function (t) {
-        if (t.sistema || t.porSolicitante || ehSol(t.etapa) || CFG.etapasForaDaCarga.indexOf(t.etapa) > -1) return;
+        if (t.sistema || t.porSolicitante || ehSol(t.etapa) || CFG.etapasForaDaCarga.indexOf(nomeEtapa(t.etapa)) > -1) return;
         var conta = (t.aberta && s.ativo) || (!t.aberta && entre(t.fim, de, ate));
         if (!conta) return;
         if (t.aberta && t.fila) { filaN++; return; }
@@ -1042,7 +1069,7 @@
     if (a.concluidas > 0 && pequena(a.nLt)) out.push(["info", "Só " + plural(a.nLt, "solicitação concluída", "solicitações concluídas") + " no período. Tempos e percentuais ainda são indicativos (mínimo para conclusões: " + min + ")."]);
     var etSol = c.etapas.filter(function (x) { return x.solicitante; });
     var partSol = c.tempoTot ? (c.tempoTot - c.tempoEq) / c.tempoTot : 0;
-    if (etSol.length && partSol >= 0.3) out.push(["alerta", Math.round(partSol * 100) + "% do tempo nas etapas está com o solicitante (" + etSol.map(function (x) { return x.nome; }).join(", ") + ")" + (a.nLt >= min && a.ltEqMed != null ? ". Sem esse tempo, o lead time mediano cai de " + fmtDur(a.ltMed) + " para " + fmtDur(a.ltEqMed) + "." : ".")]);
+    if (etSol.length && partSol >= 0.3) out.push(["alerta", Math.round(partSol * 100) + "% do tempo nas etapas está com o solicitante (" + etSol.map(function (x) { return rotuloEtapa(x.nome); }).join(", ") + ")" + (a.nLt >= min && a.ltEqMed != null ? ". Sem esse tempo, o lead time mediano cai de " + fmtDur(a.ltMed) + " para " + fmtDur(a.ltEqMed) + "." : ".")]);
     var paradosSol = S.sol.filter(function (s) { return s.ativo && s.tarefaAtual && s.tarefaAtual.inicio && etSol.some(function (x) { return x.nome === s.tarefaAtual.etapa; }) && passaFiltros(s) && dias(s.tarefaAtual.inicio, new Date()) > 7; });
     if (paradosSol.length >= 3) out.push(["alerta", plural(paradosSol.length, "solicitação aguarda", "solicitações aguardam") + " o solicitante há mais de 7 dias. Vale avaliar lembrete automático ou encerramento após um prazo sem resposta."]);
     var saidas = a.concluidas + a.canceladas;
@@ -1054,16 +1081,16 @@
       if (Math.abs(v) >= 0.15) out.push([v > 0 ? "alerta" : "ok", "O lead time mediano " + (v > 0 ? "subiu " : "caiu ") + Math.abs(Math.round(v * 100)) + "% em relação ao período anterior (" + fmtDur(p.ltMed) + " → " + fmtDur(a.ltMed) + ")."]);
     }
     var top = c.etapas.filter(function (x) { return !x.solicitante; }).sort(function (x, y) { return y.partEq - x.partEq; })[0];
-    if (top && c.etapas.filter(function (x) { return !x.solicitante; }).length > 1 && top.partEq >= 0.4) out.push(["alerta", "Entre as etapas da equipe, \"" + top.nome + "\" concentra " + Math.round(top.partEq * 100) + "% do tempo."]);
+    if (top && c.etapas.filter(function (x) { return !x.solicitante; }).length > 1 && top.partEq >= 0.4) out.push(["alerta", "Entre as etapas da equipe, \"" + rotuloEtapa(top.nome) + "\" concentra " + Math.round(top.partEq * 100) + "% do tempo."]);
     c.etapas.forEach(function (x) {
-      if (x.passagens >= min && x.pctRetorno >= 0.1) out.push(["alerta", Math.round(x.pctRetorno * 100) + "% das passagens por \"" + x.nome + "\" foram retornos depois de outra etapa (" + x.passagens + " passagens no período)."]);
+      if (x.passagens >= min && x.pctRetorno >= 0.1) out.push(["alerta", Math.round(x.pctRetorno * 100) + "% das passagens por \"" + rotuloEtapa(x.nome) + "\" foram retornos depois de outra etapa (" + x.passagens + " passagens no período)."]);
     });
     var filaTop = c.etapas.slice().sort(function (x, y) { return y.fila - x.fila; })[0];
-    if (c.filaN >= min && filaTop) out.push(["info", plural(c.filaN, "tarefa está", "tarefas estão") + " na fila de grupo, sem responsável definido; a maior parte em \"" + filaTop.nome + "\"."]);
+    if (c.filaN >= min && filaTop) out.push(["info", plural(c.filaN, "tarefa está", "tarefas estão") + " na fila de grupo, sem responsável definido; a maior parte em \"" + rotuloEtapa(filaTop.nome) + "\"."]);
     if (e.acimaP85) out.push(["alerta", plural(e.acimaP85, "solicitação em andamento já passou", "solicitações em andamento já passaram") + " do tempo em que 85% costumam ser concluídas (" + fmtDur(a.ltP85) + ")."]);
     if (e.vencidas) {
       var ev = c.etapas.slice().sort(function (x, y) { return y.vencidas - x.vencidas; })[0];
-      out.push(["alerta", plural(e.vencidas, "solicitação em andamento tem", "solicitações em andamento têm") + " tarefa vencida" + (ev && ev.vencidas ? "; a maior parte está em \"" + ev.nome + "\" (" + ev.vencidas + ")" + (ev.solicitante ? ", etapa do solicitante" : "") : "") + "."]);
+      out.push(["alerta", plural(e.vencidas, "solicitação em andamento tem", "solicitações em andamento têm") + " tarefa vencida" + (ev && ev.vencidas ? "; a maior parte está em \"" + rotuloEtapa(ev.nome) + "\" (" + ev.vencidas + ")" + (ev.solicitante ? ", etapa do solicitante" : "") : "") + "."]);
     }
     if (c.avaliacao && a.notas.length >= min) out.push([a.notaMed >= 0.8 * c.avaliacao.max ? "ok" : "alerta", "Avaliação média de " + fmtNum(a.notaMed) + " (de " + c.avaliacao.max + ") com " + a.notas.length + " respostas; " + fmtPct(a.taxaResp) + " das concluídas foram avaliadas."]);
     return out;
@@ -1080,7 +1107,7 @@
     try {
       if (!proc || !proc.flowId) throw new Error("Informe o código do processo no campo Código.");
       try {
-        if (modoAutomatico(proc.flowId) && CFG.descobertaAutomatica && !S.descobertos[proc.flowId]) {
+        if (CFG.descobertaAutomatica && !S.descobertos[proc.flowId]) {
           try { S.descobertos[proc.flowId] = await descobrirCampos(proc, de, agora); } catch (e) { S.descobertos[proc.flowId] = []; }
         }
         S.brutos = await buscarRelatorio(proc, de, agora);
@@ -1783,7 +1810,8 @@
     var R = "#vitru-analytics";
     var css = [
       R + "{--nv:#211A38;--nv2:#4a3f75;--am:#F7C744;--lv:#F5F4F9;--br:#fff;--cz:#6b6585;--cz2:#5d5878;--ln:#e7e4f0;--ln2:#efedf5;--vd:#1e6b34;--vdbg:#e3f2e7;--vm:#a8211a;--vmbg:#fde3e1;--lj:#8a3b0b;--ljbg:#fde9d8;--amtx:#6b4e00;--ambg:#fff5d6;background:var(--lv);color:var(--nv)}",
-      R + " .vx-hero{background:var(--nv);color:#fff;padding:22px 28px 92px;position:relative;overflow:hidden}",
+      R + " .vx-hero{background:var(--nv);color:#fff;padding:22px 28px 92px;position:relative}",
+      R + " .vx-deco{position:absolute;inset:0;overflow:hidden;pointer-events:none}",
       R + " .vx-hero .vx-ast{position:absolute;right:-80px;top:-90px;width:420px;opacity:.07;pointer-events:none}",
       R + " .vx-in{max-width:1440px;margin:0 auto;position:relative}",
       R + " .vx-top{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:14px}",
@@ -1814,7 +1842,12 @@
       R + " .vx-sinal div{font-size:14px;margin-top:4px}",
       R + " .vx-status{display:flex;flex-wrap:wrap;gap:10px;align-items:center;font-size:12px;color:#c9c4dc;margin-top:14px}",
       R + " .vx-status .va-tag{background:rgba(247,199,68,.16);color:var(--am);border-color:transparent}",
-      R + " .vx-main{max-width:1440px;margin:-62px auto 0;padding:0 28px 48px;display:flex;flex-direction:column;gap:20px;position:relative}",
+      R + " .vx-main{max-width:1440px;margin:-62px auto 0;padding:0 28px 48px;display:flex;flex-direction:column;gap:20px;position:relative;z-index:1}",
+      R + " .vx-menu .vx-lista{max-height:min(420px,60vh)}",
+      R + " .vx-escolha{display:grid;grid-template-columns:repeat(auto-fill,minmax(280px,1fr));gap:10px;margin-top:14px}",
+      R + " .vx-escolha button{display:flex;flex-direction:column;align-items:flex-start;gap:4px;text-align:left;border:1px solid var(--ln);border-radius:14px;background:#fff;padding:14px 16px;cursor:pointer;font:600 14px Inter,Segoe UI,sans-serif;color:var(--nv);min-height:64px}",
+      R + " .vx-escolha button:hover{border-color:var(--nv);box-shadow:0 8px 20px -12px rgba(33,26,56,.35)}",
+      R + " .vx-escolha button small{font:500 12px Inter,sans-serif;color:var(--cz)}",
       R + " .vx-card{background:#fff;border-radius:20px;padding:22px;box-shadow:0 1px 0 rgba(33,26,56,.06),0 12px 32px -18px rgba(33,26,56,.25);min-width:0}",
       R + " .vx-card h2{margin:0;font:600 19px 'Space Grotesk',Inter,Segoe UI,sans-serif;color:var(--nv)}",
       R + " .vx-sub{font-size:13px;color:var(--cz2);margin:4px 0 0;line-height:1.45}",
@@ -1928,7 +1961,7 @@
     var t = "Lead time mediano de <b>" + fmtDur(a.ltMed) + "</b>";
     if (c.tempoTot > c.tempoEq && a.ltEqMed != null) t += ", sendo <b>" + fmtDur(a.ltEqMed) + "</b> com a equipe";
     t += ".";
-    if (topo && topo.part >= 0.25) t += " A etapa que mais pesa é <b>" + esc(topo.nome) + "</b>" + (topo.raia ? " (" + esc(rotuloRaia(topo.raia)) + ")" : "") + ", com " + Math.round(topo.part * 100) + "% do tempo.";
+    if (topo && topo.part >= 0.25) t += " A etapa que mais pesa é <b>" + esc(nomeEtapa(topo.nome)) + "</b>" + (topo.raia ? " (" + esc(rotuloRaia(topo.raia)) + ")" : "") + ", com " + Math.round(topo.part * 100) + "% do tempo.";
     else if (sol.length) t += " O tempo está distribuído entre as etapas, sem um gargalo único.";
     return t;
   }
@@ -1939,7 +1972,7 @@
     c.etapas.forEach(function (e) {
       var k = e.solicitante ? "__sol" : (e.raia || "__outras");
       if (!g[k]) { g[k] = { k: k, nome: e.solicitante ? "Solicitante" : rotuloRaia(e.raia), tempo: 0, etapas: [], sol: e.solicitante }; ordem.push(k); }
-      g[k].tempo += e.tempo; g[k].etapas.push(e.nome);
+      g[k].tempo += e.tempo; g[k].etapas.push(nomeEtapa(e.nome));
     });
     var tot = c.tempoTot || 0;
     if (!tot) return "";
@@ -1985,7 +2018,7 @@
       var alertas = (e.vencidas ? '<span class="vx-chip" style="background:var(--vmbg);color:var(--vm);align-self:flex-start">' + (e.vencidas === 1 ? "1 vencida" : fmtInt(e.vencidas) + " vencidas") + "</span>" : "") +
         (e.passagens >= CFG.minAmostra && e.pctRetorno >= 0.1 ? '<span class="vx-chip" style="background:var(--ambg);color:var(--amtx);align-self:flex-start">↺ ' + fmtPct(e.pctRetorno) + " retorno</span>" : "");
       html += '<button type="button" class="vx-no' + (sel ? " sel" : "") + (garg && garg.nome === e.nome ? " gargalo" : "") + '" data-etapa="' + esc(e.nome) + '" aria-pressed="' + sel + '" style="grid-row:' + (idx[k] + 2) + ";grid-column:" + (i + 2) + ";background:" + fundo + '" title="' + esc(e.nome) + '">' +
-        "<strong>" + esc(e.nome) + "</strong><span><em>" + fmtInt(e.abertas) + '</em> <small>paradas</small></span><small>mediana ' + ind(fmtDur(e.med), e.concluidas) + " · " + fmtInt(e.concluidas) + " concl.</small>" +
+        "<strong>" + esc(nomeEtapa(e.nome)) + "</strong><span><em>" + fmtInt(e.abertas) + '</em> <small>paradas</small></span><small>mediana ' + ind(fmtDur(e.med), e.concluidas) + " · " + fmtInt(e.concluidas) + " concl.</small>" +
         "<small>" + fmtPct(e.part) + " do tempo" + (e.pctPrazo != null ? " · " + fmtPct(e.pctPrazo) + " no prazo" : "") + "</small>" + (garg && garg.nome === e.nome ? '<span class="vx-chip" style="background:#d64541;color:#fff;align-self:flex-start">Gargalo</span>' : "") + alertas + "</button>";
     });
     html += "</div></div>";
@@ -1998,7 +2031,7 @@
     var pessoas = e.porAnalista.slice(0, 8).map(function (x) {
       return '<div style="display:flex;align-items:center;gap:10px;font-size:13px"><span style="width:180px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">' + esc(x.nome) + '</span><span style="flex:1;height:8px;background:var(--ln);border-radius:4px;overflow:hidden"><i style="display:block;height:100%;width:' + ((x.concl + x.ab) / max * 100) + '%;background:var(--nv)"></i></span><span class="vx-num" style="width:170px;text-align:right;color:var(--cz2)">' + fmtInt(x.concl) + " concl. · " + fmtInt(x.ab) + " paradas · " + ind(fmtDur(x.med), x.concl) + "</span></div>";
     }).join("");
-    return '<div class="vx-sel"><div style="flex:1 1 260px"><div class="vx-ey">Etapa selecionada' + (e.raia ? " · " + esc(rotuloRaia(e.raia)) : "") + '</div><div style="font-weight:600;margin-top:4px">' + esc(e.nome) + '</div><p class="vx-sub">' +
+    return '<div class="vx-sel"><div style="flex:1 1 260px"><div class="vx-ey">Etapa selecionada' + (e.raia ? " · " + esc(rotuloRaia(e.raia)) : "") + '</div><div style="font-weight:600;margin-top:4px">' + esc(nomeEtapa(e.nome)) + '</div><p class="vx-sub">' +
       fmtInt(e.abertas) + " paradas agora · " + fmtInt(e.vencidas) + " vencidas · mediana " + fmtDur(e.med) + " · P85 " + fmtDur(e.p85) + (e.pctRetorno != null ? " · " + fmtPct(e.pctRetorno) + " de retorno" : "") + "</p>" +
       (e.abertas ? '<button class="va-btn mini" data-acao="ver-etapa" data-nome="' + esc(e.nome) + '" style="margin-top:8px">Ver as ' + fmtInt(e.abertas) + " paradas</button>" : "") + "</div>" +
       '<div style="flex:2 1 380px;display:flex;flex-direction:column;gap:8px">' + (e.solicitante ? '<p class="vx-sub" style="margin:0">Etapa do solicitante: quem executa é quem abriu a solicitação.</p>' : "") + (pessoas || '<p class="vx-sub" style="margin:0">Nenhum analista atuou nesta etapa no período.</p>') + "</div></div>";
@@ -2075,11 +2108,12 @@
     var temNota = !!c.avaliacao;
     var rows = c.analistas.slice(0, 15).map(function (x) {
       var nt = notas[x.nome];
-      var pz = x.pctPrazo, corPz = pz == null ? "" : pz >= 0.9 ? "color:#1e6b34;font-weight:600" : pz >= 0.75 ? "color:#8a5a00;font-weight:600" : "color:#a8211a;font-weight:600";
-      return "<tr><td style=\"font-weight:600\">" + esc(x.nome) + '</td><td style="color:var(--cz2)">' + esc(x.etapas.slice(0, 2).map(function (e) { return e[0]; }).join(" · ") + (x.etapas.length > 2 ? " · +" + (x.etapas.length - 2) : "")) + '</td><td class="num vx-num">' + fmtInt(x.concluidas) + '</td><td class="num vx-num">' + fmtInt(x.abertas) + '</td><td class="num vx-num">' + ind(fmtDur(x.med), x.concluidas) + '</td><td class="num vx-num" style="' + corPz + '">' + ind(fmtPct(x.pctPrazo), x.nPrazo) + "</td>" + (temNota ? '<td class="num vx-num">' + (nt ? ind(fmtNum(nt.media), nt.n) : "–") + "</td>" : "") + "</tr>";
+      var apos = x.nPrazo - Math.round((x.pctPrazo || 0) * x.nPrazo);
+      return "<tr><td style=\"font-weight:600\">" + esc(x.nome) + '</td><td style="color:var(--cz2)">' + x.etapas.slice(0, 3).map(function (e) { return '<div title="' + esc(e[1] + " tarefas") + '">' + esc(rotuloEtapa(e[0])) + "</div>"; }).join("") + (x.etapas.length > 3 ? '<div>+ ' + (x.etapas.length - 3) + " etapas</div>" : "") + '</td><td class="num vx-num">' + fmtInt(x.concluidas) + '</td><td class="num vx-num">' + fmtInt(x.abertas) + '</td><td class="num vx-num">' + ind(fmtDur(x.med), x.concluidas) + '</td><td class="num vx-num">' + (!x.nPrazo ? "–" : apos ? '<button class="va-lk" data-acao="ver-atrasos" data-nome="' + esc(x.nome) + '" title="Ver as solicitações. Pode ter chegado à pessoa já vencida.">' + fmtInt(apos) + " de " + fmtInt(x.nPrazo) + "</button>" : '<span style="color:#1e6b34">0 de ' + fmtInt(x.nPrazo) + "</span>") + "</td>" + (temNota ? '<td class="num vx-num">' + (nt ? ind(fmtNum(nt.media), nt.n) : "–") + "</td>" : "") + "</tr>";
     }).join("");
     return '<section class="vx-card" aria-label="Equipe"><div class="vx-cab"><div><h2>Equipe</h2><p class="vx-sub">Tarefas da equipe concluídas no período e paradas agora (sem etapas do solicitante e sem fila de grupo). Volume não mede desempenho: compare com o tipo de demanda.</p></div><span class="vx-chip" style="background:var(--lv);color:#4a3f75" title="Na versão final, visível só para o grupo ' + esc(CFG.grupoRestrito + proc.nome) + '">🔒 ' + esc(CFG.grupoRestrito.replace(/\s*-\s*$/, "")) + "</span></div>" +
-      (rows ? '<div style="overflow-x:auto;margin-top:12px"><table class="vx-tab" style="min-width:680px"><thead><tr><th style="width:24%">Analista</th><th style="width:26%">Etapas que atende</th><th class="num">Concl.</th><th class="num">Paradas</th><th class="num">Mediana</th><th class="num">No prazo</th>' + (temNota ? '<th class="num">Nota</th>' : "") + "</tr></thead><tbody>" + rows + "</tbody></table></div>" : '<p class="vx-sub">Nenhuma tarefa de analista no período.</p>') +
+      (rows ? '<div style="overflow-x:auto;margin-top:12px"><table class="vx-tab" style="min-width:680px"><thead><tr><th style="width:22%">Analista</th><th style="width:34%">Raia · atividade que atende</th><th class="num">Concl.</th><th class="num">Paradas</th><th class="num">Mediana</th><th class="num" title="Tarefas concluídas depois do prazo da etapa. A Zeev não informa quando a tarefa chegou a cada pessoa: uma tarefa assumida ou transferida já vencida também conta aqui.">Após o prazo</th>' + (temNota ? '<th class="num">Nota</th>' : "") + "</tr></thead><tbody>" + rows + "</tbody></table></div>" : '<p class="vx-sub">Nenhuma tarefa de analista no período.</p>') +
+      '<p class="vx-sub">"Após o prazo" conta tarefas que a pessoa concluiu depois do prazo da etapa. A Zeev não registra quando a tarefa chegou a cada pessoa, então uma tarefa assumida ou transferida já vencida também entra: clique no número para conferir antes de tirar conclusões. O % no prazo fica na etapa e no processo.</p>' +
       (c.filaN ? '<p class="vx-sub">' + plural(c.filaN, "tarefa aberta está", "tarefas abertas estão") + " na fila de grupo, sem responsável definido.</p>" : "") +
       (c.tecnicas.n ? '<p class="vx-sub">Fora do ranking: ' + c.tecnicas.n + " tarefas de contas técnicas.</p>" : "") + "</section>";
   }
@@ -2102,11 +2136,16 @@
   function ruimQuandoAlto(med) { return med === "lead" || med === "retorno"; }
   function explorar() {
     var flow = lista()[S.proc].flowId, avc = S.aval[flow] || {};
-    // A avaliação já é a medida "Nota média": não entra como campo para agrupar.
-    var cs = camposDoProcesso(flow).filter(function (x) { return x.campo !== avc.nota && x.campo !== avc.rotulo; });
+    // Sugeridos: campos de categoria detectados (sem a própria avaliação, que já é a medida "Nota média").
+    var sug = camposDoProcesso(flow).filter(function (x) { return x.campo !== avc.nota && x.campo !== avc.rotulo; });
+    // Todos: cada campo do formulário do processo, com o rótulo da tela. A pessoa escolhe qualquer um.
+    var todos = (S.todosCampos[flow] || []).slice();
+    sug.forEach(function (x) { if (!todos.some(function (t) { return t.campo === x.campo; })) todos.push(x); });
+    var cs = todos.length ? todos : sug;
     if (!cs.length) return null;
-    if (!S.exA || !cs.some(function (x) { return x.campo === S.exA; })) S.exA = cs[0].campo;
-    if (S.exB !== "" && (!S.exB || S.exB === S.exA || !cs.some(function (x) { return x.campo === S.exB; }))) S.exB = (cs.find(function (x) { return x.campo !== S.exA; }) || {}).campo || "";
+    var existe = function (c) { return cs.some(function (x) { return x.campo === c; }); };
+    if (!S.exA || !existe(S.exA)) S.exA = (sug[0] || cs[0]).campo;
+    if (S.exB !== "" && (!S.exB || S.exB === S.exA || !existe(S.exB))) S.exB = (sug.find(function (x) { return x.campo !== S.exA; }) || {}).campo || "";
     if (!S.exMed) S.exMed = "qtd";
     if (!S.exVis) S.exVis = "barras";
     if (S.exMed === "nota" && !S.aval[flow]) S.exMed = "qtd";
@@ -2128,15 +2167,22 @@
       var todas = [].concat.apply([], vb.map(function (b) { return (grupos[a] || {})[b] || []; }));
       return { a: a, total: medirGrupo(todas, S.exMed), qtd: todas.length, cel: vb.map(function (b) { var l = (grupos[a] || {})[b] || []; var r = medirGrupo(l, S.exMed); r.qtd = l.length; return r; }), lst: todas };
     });
-    return { campos: cs, va: va, vb: vb, linhas: linhas, base: base };
+    return { campos: cs, sugeridos: sug, va: va, vb: vb, linhas: linhas, base: base };
   }
   function explorarHtml(c, proc) {
     var ex = explorar();
     if (!ex) return '<section class="vx-card"><h2>Explorar campos do processo</h2><p class="vx-sub">Nenhum campo de categoria encontrado neste processo' + (ehAdmin() ? " (configure no fim da página)." : ". Peça à Automação de Processos para configurar.") + "</p></section>";
     var rot = function (campo) { var f = ex.campos.find(function (x) { return x.campo === campo; }); return f ? f.rotulo : campo; };
     var flow = proc.flowId, med = S.exMed, nomeMed = MEDIDAS.find(function (m) { return m[0] === med; })[1];
-    var botA = ex.campos.map(function (f) { return '<button type="button" class="vx-op2' + (f.campo === S.exA ? " on" : "") + '" data-ex-a="' + esc(f.campo) + '" aria-pressed="' + (f.campo === S.exA) + '">' + esc(f.rotulo) + "</button>"; }).join("");
-    var botB = ['<button type="button" class="vx-op2' + (!S.exB ? " on" : "") + '" data-ex-b="" aria-pressed="' + !S.exB + '">Nenhum</button>'].concat(ex.campos.filter(function (f) { return f.campo !== S.exA; }).map(function (f) { return '<button type="button" class="vx-op2' + (f.campo === S.exB ? " on" : "") + '" data-ex-b="' + esc(f.campo) + '" aria-pressed="' + (f.campo === S.exB) + '">' + esc(f.rotulo) + "</button>"; })).join("");
+    function opcoes(sel, tirar) {
+      var sg = ex.sugeridos.filter(function (f) { return f.campo !== tirar; }), sgN = sg.map(function (f) { return f.campo; });
+      var resto = ex.campos.filter(function (f) { return f.campo !== tirar && sgN.indexOf(f.campo) < 0; }).sort(function (a, b) { return a.rotulo.localeCompare(b.rotulo, "pt-BR"); });
+      var op = function (f) { return '<option value="' + esc(f.campo) + '"' + (f.campo === sel ? " selected" : "") + ">" + esc(f.rotulo) + "</option>"; };
+      return (sg.length ? '<optgroup label="Sugeridos (categorias)">' + sg.map(op).join("") + "</optgroup>" : "") + (resto.length ? '<optgroup label="Todos os campos do formulário">' + resto.map(op).join("") + "</optgroup>" : "");
+    }
+    var estSel = "width:100%;height:40px;margin-top:8px;border-radius:10px;border:1px solid var(--ln);background:#fff;color:var(--nv);padding:0 10px;font:600 13px Inter,Segoe UI,sans-serif";
+    var botA = '<select data-ex-a-sel="1" aria-label="Campo para analisar" style="' + estSel + '">' + opcoes(S.exA, null) + "</select>";
+    var botB = '<select data-ex-b-sel="1" aria-label="Campo para cruzar" style="' + estSel + '"><option value=""' + (!S.exB ? " selected" : "") + ">Nenhum</option>" + opcoes(S.exB, S.exA) + "</select>";
     var botM = MEDIDAS.filter(function (m) { return m[0] !== "nota" || S.aval[flow]; }).map(function (m) { return '<button type="button" class="vx-op2' + (m[0] === med ? " on" : "") + '" data-ex-med="' + m[0] + '" aria-pressed="' + (m[0] === med) + '">' + m[1] + "</button>"; }).join("");
     var botV = [["barras", "Barras"], ["matriz", "Matriz"], ["tendencia", "Tendência"]].map(function (v) { return '<button type="button" class="' + (v[0] === S.exVis ? "on" : "") + '" data-ex-vis="' + v[0] + '" aria-pressed="' + (v[0] === S.exVis) + '">' + v[1] + "</button>"; }).join("");
     var salvas = salvasEx();
@@ -2200,8 +2246,8 @@
 
     return '<section class="vx-card vx-explorar" aria-label="Explorar campos"><div style="padding:22px 22px 0" class="vx-cab"><div><div class="vx-ey" style="color:#8a6a00">Seção dinâmica · campos de ' + esc(proc.nome) + '</div><h2 style="margin-top:6px">Explorar campos do processo</h2><p class="vx-sub">Escolha um campo, cruze com outro e meça no período selecionado. Clique numa barra ou célula para filtrar o painel inteiro.</p></div>' +
       '<div style="display:flex;gap:8px;flex-wrap:wrap"><button type="button" class="va-btn mini" data-acao="ex-salvar">Salvar consulta</button><button type="button" class="va-btn mini on" data-acao="ex-exportar">Exportar consulta (CSV)</button></div></div>' + salvasHtml +
-      '<div class="vx-ex-corpo"><div class="vx-ex-lado"><div><div class="vx-ey">1 · Analisar por</div><div class="vx-ops">' + botA + '</div></div><div><div class="vx-ey">2 · Cruzar com</div><div class="vx-ops">' + botB + '</div></div><div><div class="vx-ey">3 · Medir</div><div class="vx-ops">' + botM + '</div></div><div><div class="vx-ey">4 · Ver como</div><div class="vx-seg">' + botV + '</div></div>' +
-      '<p style="margin:0;font-size:12px;color:var(--cz);line-height:1.5">Entram só campos de categoria (listas, opções, sim/não). Nome, CPF, e-mail, telefone e textos livres ficam de fora. Até 10 valores por campo; o resto vira "Outros".</p></div>' +
+      '<div class="vx-ex-corpo"><div class="vx-ex-lado"><div><label class="vx-ey">1 · Analisar por' + botA + '</label></div><div><label class="vx-ey">2 · Cruzar com' + botB + '</label></div><div><div class="vx-ey">3 · Medir</div><div class="vx-ops">' + botM + '</div></div><div><div class="vx-ey">4 · Ver como</div><div class="vx-seg">' + botV + '</div></div>' +
+      '<p style="margin:0;font-size:12px;color:var(--cz);line-height:1.5">Qualquer campo do formulário pode ser escolhido. Os sugeridos são listas e opções, que agrupam melhor. Até 10 valores por campo aparecem; o resto vira "Outros".</p></div>' +
       '<div class="vx-ex-res"><div style="display:flex;flex-wrap:wrap;gap:10px;align-items:center;justify-content:space-between"><div style="font:600 18px \'Space Grotesk\',Inter,sans-serif">' + esc(titulo) + '</div><span class="vx-chip" style="background:var(--ambg);color:var(--amtx)">' + esc(rotuloPeriodo()) + " · " + fmtInt(totalBase) + " solicitações" + (temFiltros() ? " · " + esc(textoFiltros()) : "") + "</span></div>" +
       '<div class="vx-achado"><img src="' + CFG.asterisco + '" alt="" aria-hidden="true"><div>' + achado + "</div></div>" + (totalBase ? vis : "") + "</div></div></section>";
   }
@@ -2222,7 +2268,7 @@
     var l = lista(), q = semAcento(S.procBusca || "");
     var ops = l.map(function (p, i) {
       var vis = !q || semAcento(p.nome).indexOf(q) > -1;
-      return '<button type="button" class="vx-op' + (i === S.proc ? " on" : "") + '" data-proc-i="' + i + '" role="option" aria-selected="' + (i === S.proc) + '"' + (vis ? "" : ' style="display:none"') + "><span>" + esc(p.nome) + "</span><span style=\"font-size:12px;color:var(--cz)\">" + (p.flowIds && p.flowIds.length > 1 ? p.flowIds.length + " versões" : "") + "</span></button>";
+      return '<button type="button" class="vx-op' + (i === S.proc && !S.semProc ? " on" : "") + '" data-proc-i="' + i + '" role="option" aria-selected="' + (i === S.proc) + '"' + (vis ? "" : ' style="display:none"') + "><span>" + esc(p.nome) + "</span><span style=\"font-size:12px;color:var(--cz)\">" + (p.flowIds && p.flowIds.length > 1 ? p.flowIds.length + " versões" : "") + "</span></button>";
     }).join("");
     var menu = S.procAberto ? '<div class="vx-menu" role="listbox" aria-label="Processos"><input data-acao="proc-busca" placeholder="Buscar processo" aria-label="Buscar processo" value="' + esc(S.procBusca || "") + '"><div style="font-size:12px;color:var(--cz);padding:8px 6px 2px">' + (S.procsOk ? "Só aparecem os processos em que você pode ver relatório (" + l.length + ")" : "Não consegui ler sua lista de permissões; mostrando os processos configurados") + '</div><div class="vx-lista">' + ops + "</div>" +
       (ehAdmin() || !S.procsOk ? '<form data-acao="codigo" style="display:flex;gap:6px;margin-top:8px;border-top:1px solid var(--ln2);padding-top:8px"><input name="codigo" inputmode="numeric" placeholder="Abrir pelo código do fluxo" aria-label="Código do fluxo" style="flex:1"><button class="va-btn mini" type="submit">Abrir</button></form>' : "") + "</div>" : "";
@@ -2238,16 +2284,34 @@
     var status = '<div class="vx-status"><span class="va-tag">Teste · v' + CFG.versao + (ehAdmin() ? " · admin" : "") + "</span>" +
       (S.consultadoEm ? "<span>Dados consultados em " + fmtDataHora(S.consultadoEm) + "</span><span>" + fmtInt(S.sol.length) + " solicitações desde " + fmtData(S.janelaDe) + "</span>" : "") +
       '<button class="vx-pill" data-acao="recarregar" style="height:28px;font-size:12px">Atualizar</button></div>';
-    return '<header class="vx-hero"><img class="vx-ast" src="' + CFG.asterisco + '" alt="" aria-hidden="true"><div class="vx-in"><div class="vx-top"><div class="vx-marca"><img src="' + CFG.asterisco + '" alt="Vitru" width="40" height="40" style="object-fit:contain;flex:none"><div class="vx-proc"><div class="vx-eyebrow">Analytics de processos</div>' +
-      '<button type="button" class="vx-proc-bt" data-acao="proc-menu" aria-expanded="' + !!S.procAberto + '" aria-haspopup="listbox"><span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">' + esc(proc.nome) + "</span><i>▾</i></button>" + menu + "</div></div>" +
+    return '<header class="vx-hero"><div class="vx-deco" aria-hidden="true"><img class="vx-ast" src="' + CFG.asterisco + '" alt=""></div><div class="vx-in"><div class="vx-top"><div class="vx-marca"><img src="' + CFG.asterisco + '" alt="Vitru" width="40" height="40" style="object-fit:contain;flex:none"><div class="vx-proc"><div class="vx-eyebrow">Analytics de processos</div>' +
+      '<button type="button" class="vx-proc-bt" data-acao="proc-menu" aria-expanded="' + !!S.procAberto + '" aria-haspopup="listbox"><span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">' + esc(S.semProc ? "Escolha o processo" : proc.nome) + "</span><i>▾</i></button>" + menu + "</div></div>" +
       '<div class="vx-pills">' + chips + '<button class="vx-pill" data-acao="excel" title="Indicadores, etapas, analistas e assuntos já calculados">Excel resumo</button><button class="vx-pill" data-acao="excel-analitico" title="Uma linha por solicitação, com todos os campos do formulário">Excel analítico</button><button class="vx-pill br" data-acao="pdf">Relatório em PDF</button><button class="vx-pill" data-acao="fechar" aria-label="Fechar painel">✕</button></div></div>' +
       (c ? '<div class="vx-diag"><div style="flex:1 1 520px;min-width:0"><div style="font-size:13px;color:#c9c4dc">Diagnóstico · ' + esc(rotuloPeriodo()) + (temFiltros() ? " · " + esc(textoFiltros()) : "") + "</div><h1>" + diagnostico(c) + '</h1></div><div class="vx-sinais">' + sinais + "</div></div>" : "") + status + "</div></header>";
   }
 
+  function escolhaHtml() {
+    var l = lista(), q = semAcento(S.procBusca2 || "");
+    var itens = l.map(function (p, i) {
+      var vis = !q || semAcento(p.nome).indexOf(q) > -1;
+      return '<button type="button" data-proc-i="' + i + '"' + (vis ? "" : ' style="display:none"') + ">" + esc(p.nome) + "<small>" + (p.flowIds && p.flowIds.length > 1 ? p.flowIds.length + " versões · " : "") + "código " + p.flowId + "</small></button>";
+    }).join("");
+    return '<section class="vx-card"><h2>Qual processo você quer analisar?</h2><p class="vx-sub">' + (S.procsOk ? "Aparecem só os " + l.length + " processos em que você pode ver relatório na Zeev." : S.carregandoProcs ? "Buscando os processos em que você pode ver relatório…" : "Não consegui ler sua lista de permissões; mostrando os processos configurados.") + "</p>" +
+      '<input data-acao="proc-busca2" placeholder="Buscar processo pelo nome" aria-label="Buscar processo" value="' + esc(S.procBusca2 || "") + '" style="width:100%;max-width:520px;height:44px;margin-top:14px;border-radius:12px;border:1px solid var(--ln);background:var(--lv);padding:0 14px;font:15px Inter,Segoe UI,sans-serif;color:var(--nv)">' +
+      '<div class="vx-escolha">' + itens + "</div></section>";
+  }
   function desenhar() {
     if (!raiz) return;
     raiz.setAttribute("data-tema", "claro");
     var proc = lista()[S.proc] || { nome: "—" };
+    if (S.semProc) {
+      var ch0 = [[7, "7 dias"], [30, "30 dias"], [90, "90 dias"], [365, "12 meses"]].map(function (d) { return '<button class="vx-pill' + (d[0] === S.periodo ? " on" : "") + '" data-periodo="' + d[0] + '">' + d[1] + "</button>"; }).join("");
+      raiz.innerHTML = heroHtml(null, proc, ch0) + '<main class="vx-main">' + escolhaHtml() + "</main>" + toastHtml();
+      var bx = raiz.querySelector('[data-acao="proc-busca2"]');
+      if (bx && S.focoBusca2) { bx.focus(); try { bx.setSelectionRange(bx.value.length, bx.value.length); } catch (e) {} }
+      focoBusca();
+      return;
+    }
     var chips = [[7, "7 dias"], [30, "30 dias"], [90, "90 dias"], [365, "12 meses"]].map(function (d) { return '<button class="vx-pill' + (d[0] === S.periodo ? " on" : "") + '" data-periodo="' + d[0] + '">' + d[1] + "</button>"; }).join("") +
       '<select data-acao="mes" aria-label="Mês" class="' + (S.periodo === "mes" ? "on" : "") + '"><option value="">Mês…</option>' +
       opcoesMes().map(function (o) { return '<option value="' + o[0] + '"' + (S.periodo === "mes" && S.mes === o[0] ? " selected" : "") + ">" + o[1] + "</option>"; }).join("") + "</select>" +
@@ -2285,7 +2349,7 @@
       c.faixas.map(function (f, i) { return '<div style="background:' + corF[i][0] + ";color:" + corF[i][1] + '"><b>' + fmtInt(f.q) + "</b><span>" + esc(f.rot.toLowerCase()) + "</span></div>"; }).join("") + "</div>" +
       (e.maisAntigas.length ? '<div class="vx-ey" style="margin-top:18px">Mais antigas · agir primeiro</div><table class="vx-tab" style="margin-top:4px"><thead><tr><th>Nº</th><th>Parada em</th><th class="num">Idade</th></tr></thead><tbody>' + e.maisAntigas.map(function (s) {
         var t = s.tarefaAtual, rz = t && (S.raias || {})[t.etapa];
-        return '<tr><td style="font-weight:600">' + linkSol(s) + "</td><td>" + esc(s.etapaAtual) + '<div style="font-size:12px;color:var(--cz)">' + esc(comQuem(s) || (rz ? rotuloRaia(rz) : "")) + '</div></td><td class="num vx-num" style="color:var(--vm);font-weight:600">' + fmtDur(dias(s.inicio, new Date())) + "</td></tr>";
+        return '<tr><td style="font-weight:600">' + linkSol(s) + "</td><td>" + esc(nomeEtapa(s.etapaAtual)) + '<div style="font-size:12px;color:var(--cz)">' + esc(comQuem(s) || (rz ? rotuloRaia(rz) : "")) + '</div></td><td class="num vx-num" style="color:var(--vm);font-weight:600">' + fmtDur(dias(s.inicio, new Date())) + "</td></tr>";
       }).join("") + "</tbody></table>" : "") + "</section>";
     var demanda = '<section class="vx-card" style="flex:3 1 560px" aria-label="Demanda x capacidade"><h2>Demanda x capacidade</h2><p class="vx-sub">Entradas e conclusões por intervalo. A linha é o volume em aberto: subindo, a equipe não está dando conta.</p>' + demandaSvg(sr) +
       '<div class="vx-leg2"><span><i style="background:#c9c4dc"></i>Entradas ' + fmtInt(a.entradas) + '</span><span><i style="background:#F7C744"></i>Concluídas ' + fmtInt(a.concluidas) + '</span><span><i style="background:#211A38;height:2px;vertical-align:middle"></i>Em aberto: de ' + (sr.length ? sr[0].wip + " para " + sr[sr.length - 1].wip : "–") + "</span></div></section>";
@@ -2310,7 +2374,7 @@
   function tabelaEtapas(c) {
     var rank = c.etapas.slice().sort(function (x, y) { return y.part - x.part; });
     return '<div style="overflow-x:auto;margin-top:10px"><table class="vx-tab" style="min-width:900px"><thead><tr><th>Etapa</th><th>Raia</th><th class="num">Paradas</th><th class="num">Vencidas</th><th class="num">Idade das paradas</th><th class="num">Mediana</th><th class="num">P85</th><th class="num">No prazo</th><th class="num">Retorno</th><th>Com quem está</th><th class="num">% do tempo</th><th></th></tr></thead><tbody>' + rank.map(function (x) {
-      return "<tr><td><button class=\"va-lk\" data-etapa=\"" + esc(x.nome) + "\">" + esc(x.nome) + "</button></td><td>" + esc(x.solicitante ? "Solicitante" : rotuloRaia(x.raia)) + '</td><td class="num">' + fmtInt(x.abertas) + '</td><td class="num"' + (x.vencidas ? ' style="color:var(--vm);font-weight:600"' : "") + ">" + fmtInt(x.vencidas) + '</td><td class="num">' + fmtDur(x.idadeMed) + '</td><td class="num">' + ind(fmtDur(x.med), x.concluidas) + '</td><td class="num">' + fmtDur(x.p85) + '</td><td class="num">' + ind(fmtPct(x.pctPrazo), x.nPrazo) + '</td><td class="num">' + ind(fmtPct(x.pctRetorno), x.passagens) + "</td><td>" + esc(x.respTop || "—") + '</td><td class="num">' + fmtPct(x.part) + '</td><td class="num">' + (x.abertas ? '<button class="va-btn mini" data-acao="ver-etapa" data-nome="' + esc(x.nome) + '">Ver</button>' : "") + "</td></tr>";
+      return "<tr><td><button class=\"va-lk\" data-etapa=\"" + esc(x.nome) + "\">" + esc(nomeEtapa(x.nome)) + "</button></td><td>" + esc(x.solicitante ? "Solicitante" : rotuloRaia(x.raia)) + '</td><td class="num">' + fmtInt(x.abertas) + '</td><td class="num"' + (x.vencidas ? ' style="color:var(--vm);font-weight:600"' : "") + ">" + fmtInt(x.vencidas) + '</td><td class="num">' + fmtDur(x.idadeMed) + '</td><td class="num">' + ind(fmtDur(x.med), x.concluidas) + '</td><td class="num">' + fmtDur(x.p85) + '</td><td class="num">' + ind(fmtPct(x.pctPrazo), x.nPrazo) + '</td><td class="num">' + ind(fmtPct(x.pctRetorno), x.passagens) + "</td><td>" + esc(x.respTop || "—") + '</td><td class="num">' + fmtPct(x.part) + '</td><td class="num">' + (x.abertas ? '<button class="va-btn mini" data-acao="ver-etapa" data-nome="' + esc(x.nome) + '">Ver</button>' : "") + "</td></tr>";
     }).join("") + "</tbody></table></div>";
   }
 
@@ -2345,6 +2409,7 @@
   function tabelaHtml() {
     var rows = linhasTabela(), q = S.busca.toLowerCase();
     if (S.tabEtapa) rows = rows.filter(function (r) { return r.s.ativo && r.etapa === S.tabEtapa; });
+    if (S.atrasoDe) rows = rows.filter(function (r) { return r.s.tarefas.some(function (t) { return !t.aberta && t.atrasada && t.executor === S.atrasoDe; }); });
     if (q) rows = rows.filter(function (r) {
       var quem = r.s.tarefas.map(function (t) { return t.executor || ""; }).join(" ");
       return [r.id, r.etapa, r.resp, r.situacao, r.solicitante, quem, r.nota == null ? "" : "nota " + Math.round(r.nota)].join(" ").toLowerCase().indexOf(q) > -1;
@@ -2363,7 +2428,9 @@
       '<form data-acao="busca" style="display:flex;gap:6px"><input class="va-in" name="q" value="' + esc(S.busca) + '" placeholder="Nº, etapa, solicitante ou analista" aria-label="Buscar solicitação"><button class="va-btn mini" type="submit">Buscar</button></form>' +
       '<select data-acao="ordem" aria-label="Ordenar" style="height:34px;min-width:0">' + opc + "</select>" +
       (S.tabEtapa ? '<button class="va-btn mini on" data-acao="limpar-etapa-tab">Etapa: ' + esc(S.tabEtapa) + " ✕</button>" : "") +
-      (S.busca ? '<button class="va-btn mini" data-acao="limpar-busca">Limpar busca</button>' : "") + "</div>";
+      (S.busca ? '<button class="va-btn mini" data-acao="limpar-busca">Limpar busca</button>' : "") +
+      (S.atrasoDe ? '<button class="va-btn mini on" data-acao="limpar-atrasos">Concluídas após o prazo por ' + esc(S.atrasoDe) + " ✕</button>" : "") + "</div>" +
+      (S.atrasoDe ? '<div class="va-sub" style="margin-bottom:6px">Abra "Etapas" em cada solicitação: compare o início da tarefa com o prazo. Se o prazo venceu antes de a tarefa chegar a ' + esc(S.atrasoDe) + ", o atraso não é dessa pessoa.</div>" : "");
     var tab = rows.length ? '<div style="overflow-x:auto"><table><thead><tr><th>Nº</th><th>Abertura</th><th>Conclusão</th><th>Situação</th><th>Solicitante</th><th>Atendida por</th><th>Etapa atual</th><th>Com quem está</th>' + (S.aval[lista()[S.proc].flowId] ? '<th class="num">Nota</th>' : "") + '<th class="num">Lead time / idade</th><th class="num">Na etapa atual</th><th>Prazo</th><th class="num">Retornos</th><th></th></tr></thead><tbody>' + pag.map(function (r) {
       var aberto = !!S.detalhe[r.id];
       var linha = "<tr><td>" + linkSol(r.s) + "</td><td>" + fmtData(r.inicio) + "</td><td>" + fmtData(r.fim) + "</td><td>" + r.situacao + "</td><td>" + esc(r.solicitante) + '</td><td style="max-width:220px">' + esc(r.analistas.join(", ")) + "</td><td>" + esc(r.etapa) + "</td><td" + (r.resp === "Aguardando o solicitante" ? ' style="color:var(--tx2)"' : "") + ">" + esc(r.resp) + "</td>" + (S.aval[lista()[S.proc].flowId] ? '<td class="num">' + (r.nota == null ? "" : fmtNum(r.nota)) + "</td>" : "") + '<td class="num">' + fmtDur(r.tempo) + '</td><td class="num">' + (r.s.ativo ? fmtDur(r.tempoEtapa) : "–") + "</td><td>" + (r.vencida ? '<span style="color:var(--cr-tx)">Vencida</span>' : r.s.ativo ? "Em dia" : "–") + '</td><td class="num">' + (r.retornos || "") + '</td><td class="num"><button class="va-btn mini" data-detalhe="' + esc(r.id) + '" aria-expanded="' + aberto + '">' + (aberto ? "Fechar" : "Etapas") + "</button></td></tr>";
@@ -2446,7 +2513,7 @@
       if (cel) { aplicarSeg(cel.dataset.exSeg, cel.dataset.exSegb); return; }
       var b = ev.target.closest("button");
       if (!b) return;
-      if (b.dataset.procI !== undefined) { S.proc = +b.dataset.procI; S.procAberto = false; S.procBusca = ""; S.exA = S.exB = null; marcarEndereco(lista()[S.proc].flowId); carregar(); return; }
+      if (b.dataset.procI !== undefined) { S.proc = +b.dataset.procI; S.semProc = false; S.procAberto = false; S.procBusca = ""; S.exA = S.exB = null; marcarEndereco(lista()[S.proc].flowId); carregar(); return; }
       if (b.dataset.exA !== undefined) { S.exA = b.dataset.exA; if (S.exB === S.exA) S.exB = null; desenhar(); return; }
       if (b.dataset.exB !== undefined) { S.exB = b.dataset.exB; desenhar(); return; }
       if (b.dataset.exMed) { S.exMed = b.dataset.exMed; desenhar(); return; }
@@ -2454,7 +2521,7 @@
       if (b.dataset.exSeg !== undefined) { aplicarSeg(b.dataset.exSeg, b.dataset.exSegb); return; }
       if (b.dataset.exSalva !== undefined) { var q = salvasEx()[+b.dataset.exSalva]; if (q) { S.exA = q.a; S.exB = q.b; S.exMed = q.med; S.exVis = q.vis; desenhar(); } return; }
       if (b.dataset.exDel !== undefined) { var lq = salvasEx(); lq.splice(+b.dataset.exDel, 1); guardarSalvasEx(lq); desenhar(); return; }
-      if (b.dataset.periodo) { definirDias(+b.dataset.periodo); S.datasAbertas = false; S.etapaSel = null; aplicarPeriodo(); return; }
+      if (b.dataset.periodo) { definirDias(+b.dataset.periodo); S.datasAbertas = false; S.etapaSel = null; if (S.semProc) desenhar(); else aplicarPeriodo(); return; }
       if (b.dataset.modo) { S.modo = b.dataset.modo; desenhar(); return; }
       if (b.dataset.campoAba) { S.campoAba = b.dataset.campoAba; desenhar(); return; }
       if (b.dataset.valor !== undefined) {
@@ -2493,16 +2560,26 @@
       else if (a === "ver-etapa") { S.tabEtapa = b.dataset.nome || S.etapaSel; S.pag = 0; S.ordem = "etapa"; desenhar(); var t = raiz.querySelector("#va-tabela"); if (t) t.scrollIntoView({ behavior: "smooth" }); }
       else if (a === "limpar-etapa-tab") { S.tabEtapa = null; S.pag = 0; desenhar(); }
       else if (a === "limpar-busca") { S.busca = ""; S.pag = 0; desenhar(); }
+      else if (a === "ver-atrasos") { S.atrasoDe = b.dataset.nome; S.pag = 0; S.ordem = "abertura"; desenhar(); var tb = raiz.querySelector("#va-tabela"); if (tb) tb.scrollIntoView({ behavior: "smooth" }); }
+      else if (a === "limpar-atrasos") { S.atrasoDe = null; S.pag = 0; desenhar(); }
       else if (a === "pag-ant") { S.pag = Math.max(0, S.pag - 1); desenhar(); }
       else if (a === "pag-prox") { S.pag++; desenhar(); }
     });
     raiz.addEventListener("input", function (ev) {
+      if (ev.target.dataset.acao === "proc-busca2") {
+        S.procBusca2 = ev.target.value;
+        var q2 = semAcento(S.procBusca2);
+        raiz.querySelectorAll(".vx-escolha [data-proc-i]").forEach(function (o) { var p = lista()[+o.dataset.procI]; o.style.display = !q2 || semAcento(p.nome).indexOf(q2) > -1 ? "" : "none"; });
+        return;
+      }
       if (ev.target.dataset.acao !== "proc-busca") return;
       S.procBusca = ev.target.value;
       var q = semAcento(S.procBusca);
-      raiz.querySelectorAll("[data-proc-i]").forEach(function (o) { var p = lista()[+o.dataset.procI]; o.style.display = !q || semAcento(p.nome).indexOf(q) > -1 ? "" : "none"; });
+      raiz.querySelectorAll(".vx-menu [data-proc-i]").forEach(function (o) { var p = lista()[+o.dataset.procI]; o.style.display = !q || semAcento(p.nome).indexOf(q) > -1 ? "" : "none"; });
     });
     raiz.addEventListener("change", function (ev) {
+      if (ev.target.dataset.exASel) { S.exA = ev.target.value; if (S.exB === S.exA) S.exB = null; desenhar(); return; }
+      if (ev.target.dataset.exBSel) { S.exB = ev.target.value; desenhar(); return; }
       if (ev.target.dataset.linhaCampo !== undefined) {
         var i = +ev.target.dataset.linhaCampo, antigo = S.linhas[i];
         if (antigo) delete S.filtros[antigo];
@@ -2595,7 +2672,12 @@
     raiz.style.display = "";
     document.documentElement.style.overflow = "hidden";
     if (!S.consultadoEm && !S.carregando) {
-      if (S.procsOk == null) { S.carregando = true; desenhar(); carregarProcessos().then(function () { S.carregando = false; carregar(); }); }
+      if (S.semProc) {
+        // Sem código no endereço: primeiro a pessoa escolhe o processo. Nada é carregado antes.
+        if (S.procsOk == null && !S.carregandoProcs) { S.carregandoProcs = true; desenhar(); carregarProcessos().then(function () { S.carregandoProcs = false; S.focoBusca2 = true; desenhar(); }); }
+        else desenhar();
+      }
+      else if (S.procsOk == null) { S.carregando = true; desenhar(); carregarProcessos().then(function () { S.carregando = false; carregar(); }); }
       else carregar();
     } else desenhar();
   }
@@ -2613,7 +2695,8 @@
       var i = indiceDoFluxo(cod);
       if (i < 0) { if (S.procs && S.procs.length) S.procs.push({ flowId: cod, flowIds: [cod], nome: "Processo " + cod }); else { var sv = salvos(); sv.push({ flowId: cod, nome: "Processo " + cod }); guardar(sv); } i = indiceDoFluxo(cod); }
       if (i !== S.proc || !S.consultadoEm) { S.proc = i; S.consultadoEm = null; }
-    }
+      S.semProc = false;
+    } else if (!S.consultadoEm) S.semProc = true;
     abrir();
   }
   window.addEventListener("hashchange", verificar);
