@@ -1,4 +1,4 @@
-// Painel de analytics de processos no Zeev (v0.17 - teste em homologação)
+// Painel de analytics de processos no Zeev (v0.18 - teste em homologação)
 // Automação de Processos Vitru
 // Abre em qualquer tela do Zeev pelo endereço com #analytics, por exemplo:
 //   https://hmlvitru.zeev.it/my/services#analytics
@@ -8,11 +8,15 @@
 //   https://hmlvitru.zeev.it/my/services#analytics=106&admin
 //   (o modo admin só organiza a tela; não é controle de acesso)
 // Carregar no Código customizado:
-//   <script src="https://agentelabsvitru-lang.github.io/login_zeev_vd_hml/painel-analytics.js?v=17" defer></script>
+//   <script src="https://agentelabsvitru-lang.github.io/login_zeev_vd_hml/painel-analytics.js?v=18" defer></script>
 //
 // SEGURANÇA: este arquivo é público (GitHub Pages). Nunca coloque token aqui.
 // Nesta versão de teste, a API é chamada com a sessão de quem está logado,
 // então cada pessoa vê só o que o Zeev já permite que ela veja.
+//
+// O QUE MUDOU NA v0.18
+// - Seletor de processo só com aplicativos publicados (consulta /flows/{id}/ispublished, a mesma da tela da Zeev).
+//   Versões antigas entram junto quando o aplicativo tem alguma versão publicada. Resultado guardado por 12 horas.
 //
 // O QUE MUDOU NA v0.17
 // - Nomes dos usuários pela API oficial (GET /api/2/users/{id}?$select=name, item API-017 do Diretório de APIs):
@@ -124,7 +128,7 @@
 
   // ======================= CONFIGURAÇÃO =======================
   var CFG = {
-    versao: "0.17-teste",
+    versao: "0.18-teste",
     gatilho: "#analytics",
     // Processos que já aparecem no seletor. Outros podem ser abertos pelo campo "Código"
     // ou pelo endereço #analytics=CODIGO, e ficam guardados neste navegador.
@@ -425,7 +429,8 @@
   }
   async function carregarProcessos() {
     try {
-      var r = await fetch(CFG.urlPermissoes, { credentials: "same-origin", headers: { Accept: "application/json", "X-SML-AntiForgeryToken": await tokenAntiForgery() } });
+      var tk = await tokenAntiForgery();
+      var r = await fetch(CFG.urlPermissoes, { credentials: "same-origin", headers: { Accept: "application/json", "X-SML-AntiForgeryToken": tk } });
       if (!r.ok) throw new Error("HTTP " + r.status);
       var j = await r.json(), arr = Array.isArray(j) ? j : (j && j.success) || [];
       var grupos = {};
@@ -435,7 +440,11 @@
         var g = grupos[nome] || (grupos[nome] = { nome: nome, flowIds: [] });
         if (g.flowIds.indexOf(x.cf) < 0) g.flowIds.push(x.cf);
       });
-      var l = Object.keys(grupos).map(function (k) { var g = grupos[k]; g.flowIds.sort(function (a, b) { return b - a; }); g.flowId = g.flowIds[0]; return g; })
+      // Só aplicativos publicados: pelo menos uma versão publicada.
+      var pub = await publicados(Object.keys(grupos).reduce(function (a, k) { return a.concat(grupos[k].flowIds); }, []), tk);
+      if (pub) Object.keys(grupos).forEach(function (k) { if (!grupos[k].flowIds.some(function (id) { return pub[id] !== false; })) delete grupos[k]; });
+      S.filtroPublicados = !!pub;
+      var l = Object.keys(grupos).map(function (k) { var g = grupos[k]; g.flowIds.sort(function (a, b) { return b - a; }); g.flowId = (g.flowIds.filter(function (id) { return !pub || pub[id] !== false; })[0]) || g.flowIds[0]; return g; })
         .sort(function (a, b) { return a.nome.localeCompare(b.nome, "pt-BR"); });
       if (!l.length) return false;
       var atual = (lista()[S.proc] || {}).flowId;
@@ -446,6 +455,23 @@
       S.procsOk = true;
       return true;
     } catch (e) { S.procsOk = false; return false; }
+  }
+  // flowId -> publicado (true/false). Cache de 12 horas. Erro na consulta de um fluxo: não esconde o fluxo.
+  async function publicados(ids, tk) {
+    var chave = CHAVE + ":publicados", cache = {};
+    try { var c = JSON.parse(localStorage.getItem(chave) || "null"); if (c && Date.now() - c.em < 12 * 3600000) cache = c.m || {}; } catch (e) {}
+    var faltam = ids.filter(function (id) { return cache[id] === undefined; }), falhou = 0;
+    for (var i = 0; i < faltam.length; i += 6) {
+      await Promise.all(faltam.slice(i, i + 6).map(function (id) {
+        return fetch("/api/internal/bpms/1.0/flows/" + id + "/ispublished", { credentials: "same-origin", headers: { Accept: "application/json", "X-SML-AntiForgeryToken": tk } })
+          .then(function (r) { return r.ok ? r.json() : null; })
+          .then(function (j) { var v = j && (j.success || j); if (v && typeof v.published === "boolean") cache[id] = v.published; else falhou++; })
+          .catch(function () { falhou++; });
+      }));
+    }
+    if (falhou && falhou === faltam.length && faltam.length === ids.length) return null; // API indisponível: não filtra
+    try { localStorage.setItem(chave, JSON.stringify({ em: Date.now(), m: cache })); } catch (e) {}
+    return cache;
   }
   function indiceDoFluxo(id) {
     id = +id;
@@ -2422,7 +2448,7 @@
       var vis = !q || semAcento(p.nome).indexOf(q) > -1;
       return '<button type="button" class="vx-op' + (i === S.proc && !S.semProc ? " on" : "") + '" data-proc-i="' + i + '" role="option" aria-selected="' + (i === S.proc) + '"' + (vis ? "" : ' style="display:none"') + "><span>" + esc(p.nome) + "</span><span style=\"font-size:12px;color:var(--cz)\">" + (p.flowIds && p.flowIds.length > 1 ? p.flowIds.length + " versões" : "") + "</span></button>";
     }).join("");
-    var menu = S.procAberto ? '<div class="vx-menu" role="listbox" aria-label="Processos"><input data-acao="proc-busca" placeholder="Buscar processo" aria-label="Buscar processo" value="' + esc(S.procBusca || "") + '"><div style="font-size:12px;color:var(--cz);padding:8px 6px 2px">' + (S.procsOk ? "Só aparecem os processos em que você pode ver relatório (" + l.length + ")" : "Não consegui ler sua lista de permissões; mostrando os processos configurados") + '</div><div class="vx-lista">' + ops + "</div>" +
+    var menu = S.procAberto ? '<div class="vx-menu" role="listbox" aria-label="Processos"><input data-acao="proc-busca" placeholder="Buscar processo" aria-label="Buscar processo" value="' + esc(S.procBusca || "") + '"><div style="font-size:12px;color:var(--cz);padding:8px 6px 2px">' + (S.procsOk ? "Só aparecem os aplicativos publicados em que você pode ver relatório (" + l.length + ")" : "Não consegui ler sua lista de permissões; mostrando os processos configurados") + '</div><div class="vx-lista">' + ops + "</div>" +
       (ehAdmin() || !S.procsOk ? '<form data-acao="codigo" style="display:flex;gap:6px;margin-top:8px;border-top:1px solid var(--ln2);padding-top:8px"><input name="codigo" inputmode="numeric" placeholder="Abrir pelo código do fluxo" aria-label="Código do fluxo" style="flex:1"><button class="va-btn mini" type="submit">Abrir</button></form>' : "") + "</div>" : "";
     var a = c ? c.atual : null, sinais = "";
     if (c) {
@@ -2448,7 +2474,7 @@
       var vis = !q || semAcento(p.nome).indexOf(q) > -1;
       return '<button type="button" data-proc-i="' + i + '"' + (vis ? "" : ' style="display:none"') + ">" + esc(p.nome) + "<small>" + (p.flowIds && p.flowIds.length > 1 ? p.flowIds.length + " versões · " : "") + "código " + p.flowId + "</small></button>";
     }).join("");
-    return '<section class="vx-card"><h2>Qual processo você quer analisar?</h2><p class="vx-sub">' + (S.procsOk ? "Aparecem só os " + l.length + " processos em que você pode ver relatório na Zeev." : S.carregandoProcs ? "Buscando os processos em que você pode ver relatório…" : "Não consegui ler sua lista de permissões; mostrando os processos configurados.") + "</p>" +
+    return '<section class="vx-card"><h2>Qual processo você quer analisar?</h2><p class="vx-sub">' + (S.procsOk ? "Aparecem só os " + l.length + " aplicativos publicados em que você pode ver relatório na Zeev." + (S.filtroPublicados ? "" : " (Não consegui confirmar quais estão publicados; mostrando todos.)") : S.carregandoProcs ? "Buscando os processos em que você pode ver relatório…" : "Não consegui ler sua lista de permissões; mostrando os processos configurados.") + "</p>" +
       '<input data-acao="proc-busca2" placeholder="Buscar processo pelo nome" aria-label="Buscar processo" value="' + esc(S.procBusca2 || "") + '" style="width:100%;max-width:520px;height:44px;margin-top:14px;border-radius:12px;border:1px solid var(--ln);background:var(--lv);padding:0 14px;font:15px Inter,Segoe UI,sans-serif;color:var(--nv)">' +
       '<div class="vx-escolha">' + itens + "</div></section>";
   }
