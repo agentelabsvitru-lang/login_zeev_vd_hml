@@ -1,4 +1,4 @@
-// Painel de analytics de processos no Zeev (v0.18 - teste em homologação)
+// Painel de analytics de processos no Zeev (v0.19 - teste em homologação)
 // Automação de Processos Vitru
 // Abre em qualquer tela do Zeev pelo endereço com #analytics, por exemplo:
 //   https://hmlvitru.zeev.it/my/services#analytics
@@ -8,11 +8,17 @@
 //   https://hmlvitru.zeev.it/my/services#analytics=106&admin
 //   (o modo admin só organiza a tela; não é controle de acesso)
 // Carregar no Código customizado:
-//   <script src="https://agentelabsvitru-lang.github.io/login_zeev_vd_hml/painel-analytics.js?v=18" defer></script>
+//   <script src="https://agentelabsvitru-lang.github.io/login_zeev_vd_hml/painel-analytics.js?v=19" defer></script>
 //
 // SEGURANÇA: este arquivo é público (GitHub Pages). Nunca coloque token aqui.
 // Nesta versão de teste, a API é chamada com a sessão de quem está logado,
 // então cada pessoa vê só o que o Zeev já permite que ela veja.
+//
+// O QUE MUDOU NA v0.19
+// - Sem aplicativos duplicados no seletor: a lista de permissões traz o aplicativo e também os serviços do catálogo
+//   que apontam para ele (mesmo código, nomes diferentes, ex.: "Assinador digital" e "Assinador Digital", ou
+//   "Cancelamento de matrícula - Presencial" e "Cancelamento - Trancamento... (TESTE)", ambos 115). Agora cada código
+//   aparece uma vez, com o nome do aplicativo; versões do mesmo aplicativo continuam juntas.
 //
 // O QUE MUDOU NA v0.18
 // - Seletor de processo só com aplicativos publicados (consulta /flows/{id}/ispublished, a mesma da tela da Zeev).
@@ -128,7 +134,7 @@
 
   // ======================= CONFIGURAÇÃO =======================
   var CFG = {
-    versao: "0.18-teste",
+    versao: "0.19-teste",
     gatilho: "#analytics",
     // Processos que já aparecem no seletor. Outros podem ser abertos pelo campo "Código"
     // ou pelo endereço #analytics=CODIGO, e ficam guardados neste navegador.
@@ -433,12 +439,20 @@
       var r = await fetch(CFG.urlPermissoes, { credentials: "same-origin", headers: { Accept: "application/json", "X-SML-AntiForgeryToken": tk } });
       if (!r.ok) throw new Error("HTTP " + r.status);
       var j = await r.json(), arr = Array.isArray(j) ? j : (j && j.success) || [];
-      var grupos = {};
+      // 1) Um nome por código de fluxo: o do aplicativo (sem "cs", que é serviço do catálogo) vence o do serviço.
+      var porFluxo = {};
       arr.forEach(function (x) {
         if (!x || !x.cf) return;
-        var nome = String(x.dfn || "").trim().replace(/\s+v\.\s*\d+$/i, "");
-        var g = grupos[nome] || (grupos[nome] = { nome: nome, flowIds: [] });
-        if (g.flowIds.indexOf(x.cf) < 0) g.flowIds.push(x.cf);
+        var nome = String(x.dfn || "").trim().replace(/\s+v\.\s*\d+$/i, "").replace(/\s*\(todas as vers[oõ]es\)\s*$/i, "");
+        var atual = porFluxo[x.cf];
+        if (!atual || (atual.servico && !x.cs)) porFluxo[x.cf] = { nome: nome, servico: !!x.cs };
+      });
+      // 2) Versões do mesmo aplicativo (mesmo nome, sem diferenciar maiúsculas) ficam juntas.
+      var grupos = {};
+      Object.keys(porFluxo).forEach(function (cf) {
+        var nome = porFluxo[cf].nome, k = semAcento(nome);
+        var g = grupos[k] || (grupos[k] = { nome: nome, flowIds: [] });
+        if (g.flowIds.indexOf(+cf) < 0) g.flowIds.push(+cf);
       });
       // Só aplicativos publicados: pelo menos uma versão publicada.
       var pub = await publicados(Object.keys(grupos).reduce(function (a, k) { return a.concat(grupos[k].flowIds); }, []), tk);
