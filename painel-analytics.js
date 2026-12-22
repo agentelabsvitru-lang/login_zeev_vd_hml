@@ -1,4 +1,4 @@
-// Painel de analytics de processos no Zeev (v0.15 - teste em homologação)
+// Painel de analytics de processos no Zeev (v0.16 - teste em homologação)
 // Automação de Processos Vitru
 // Abre em qualquer tela do Zeev pelo endereço com #analytics, por exemplo:
 //   https://hmlvitru.zeev.it/my/services#analytics
@@ -8,11 +8,16 @@
 //   https://hmlvitru.zeev.it/my/services#analytics=106&admin
 //   (o modo admin só organiza a tela; não é controle de acesso)
 // Carregar no Código customizado:
-//   <script src="https://agentelabsvitru-lang.github.io/login_zeev_vd_hml/painel-analytics.js?v=15" defer></script>
+//   <script src="https://agentelabsvitru-lang.github.io/login_zeev_vd_hml/painel-analytics.js?v=16" defer></script>
 //
 // SEGURANÇA: este arquivo é público (GitHub Pages). Nunca coloque token aqui.
 // Nesta versão de teste, a API é chamada com a sessão de quem está logado,
 // então cada pessoa vê só o que o Zeev já permite que ela veja.
+//
+// O QUE MUDOU NA v0.16
+// - Campos de usuário (ex.: "Analista designado") guardam o código do usuário na Zeev. O painel troca o código
+//   pelo nome, usando as pessoas que aparecem nas tarefas (executores e responsáveis). Sem correspondência,
+//   aparece "Usuário 1888".
 //
 // O QUE MUDOU NA v0.15
 // - Histórico da solicitação ("Histórico" em cada linha da tabela): uma linha por interação, em ordem, com data e
@@ -113,7 +118,7 @@
 
   // ======================= CONFIGURAÇÃO =======================
   var CFG = {
-    versao: "0.15-teste",
+    versao: "0.16-teste",
     gatilho: "#analytics",
     // Processos que já aparecem no seletor. Outros podem ser abertos pelo campo "Código"
     // ou pelo endereço #analytics=CODIGO, e ficam guardados neste navegador.
@@ -331,6 +336,7 @@
     linhas: [""],
     camposAuto: {},
     todosCampos: {},
+    usuarios: {},
     gradeCampos: {},
     camposNum: {},
     descobertos: {},
@@ -566,9 +572,41 @@
     });
   }
 
+  // Campo cujo valor é o código de um usuário da Zeev: troca pelo nome nas solicitações carregadas.
+  function traduzirUsuarios() {
+    var cont = {};
+    S.sol.forEach(function (s) {
+      Object.keys(s.campos).forEach(function (k) {
+        var v = valorCampo(s, k);
+        if (!v) return;
+        var c = cont[k] || (cont[k] = { n: 0, num: 0, ok: 0 });
+        c.n++;
+        if (/^\d+$/.test(v)) { c.num++; if (S.usuarios[v]) c.ok++; }
+      });
+    });
+    var nomesCampo = /analista|respons|usuario|usu[aá]rio|gestor|executor|aprovador|atendente|designad|colaborador|lider|coordenador/i;
+    var alvo = Object.keys(cont).filter(function (k) { var c = cont[k]; return c.num === c.n && c.n > 0 && (c.ok / c.n >= 0.5 || (nomesCampo.test(k) && c.ok > 0)); });
+    S.camposUsuario = alvo;
+    alvo.forEach(function (k) {
+      S.sol.forEach(function (s) {
+        var v = valorCampo(s, k);
+        if (v && /^\d+$/.test(v)) s.campos[k] = S.usuarios[v] || "Usuário " + v;
+      });
+    });
+  }
+
   // ======================= NORMALIZAÇÃO =======================
+  function registrarUsuario(o) {
+    if (!o || typeof o !== "object") return;
+    var nm = nomeExecutor(o);
+    [o.userId, o.id].forEach(function (k) { if (k != null && k !== "" && nm && !/^\d+$/.test(nm)) S.usuarios[String(k)] = nm; });
+  }
   function normalizar(brutos) {
     var agora = new Date();
+    brutos.forEach(function (i) {
+      registrarUsuario(i.requester);
+      (pega(i, CAMPOS.tarefas) || []).forEach(function (t) { registrarUsuario(t.executor); (t.assignees || []).forEach(registrarUsuario); });
+    });
     return brutos.filter(function (i) { return pega(i, CAMPOS.simulacao) !== true; }).map(function (i) {
       var ini = data(pega(i, CAMPOS.inicio)), fim = data(pega(i, CAMPOS.fim));
       var ativo = pega(i, CAMPOS.ativo);
@@ -1173,6 +1211,7 @@
       }
       S.histMapa = camposHistorico(S.gradeCampos[proc.flowId] || []);
       S.sol = normalizar(S.brutos);
+      traduzirUsuarios();
       papelEtapas();
       S.consultadoEm = new Date();
       var auto = modoAutomatico(proc.flowId);
