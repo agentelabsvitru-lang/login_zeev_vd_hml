@@ -1,11 +1,12 @@
-// Central de erros Zeev (v0.2 - teste em homologação)
+// Central de erros Zeev (v0.3 - teste em homologação)
+// v0.3: o painel rola por dentro (a área da Zeev tem altura fixa e cortava a parte de baixo).
 // v0.2: espera a lista de logs ser desenhada pela Zeev antes de ler (na v0.1 lia cedo demais e não achava os arquivos).
 // Automação de Processos Vitru
 // Substitui a lista da tela "Logs de erro" (/manage/errorlog) por um painel com erros agrupados,
 // explicação em português, gráficos de monitoramento, filtros e relatório em Excel e PDF.
 // O botão "Lista clássica" volta para a tela original da Zeev a qualquer momento.
 // Carregar no Código customizado:
-//   <script src="https://agentelabsvitru-lang.github.io/login_zeev_vd_hml/painel-erros.js?v=2" defer></script>
+//   <script src="https://agentelabsvitru-lang.github.io/login_zeev_vd_hml/painel-erros.js?v=3" defer></script>
 //
 // SEGURANÇA: este arquivo é público (GitHub Pages). Nunca coloque token aqui.
 // Tudo roda com a sessão de quem está logado: só quem já abre a tela de logs da Zeev vê o painel.
@@ -25,7 +26,7 @@
   if (window.top !== window) return;
   if (window.VitruErros) return;
 
-  var VERSAO = "0.2";
+  var VERSAO = "0.3";
   var HML = /hml/i.test(location.host);
   var AMB = HML ? "Homologação" : "Produção";
   var CH = "vitru-erros:" + location.host + ":";
@@ -627,6 +628,8 @@
     estilos();
     alvoIframe = fr; hostEl = fr.parentElement;
     raiz = document.createElement("div"); raiz.id = "vitru-erros";
+    // A área de conteúdo da Zeev tem altura fixa e corta o que passa dela: o painel rola por dentro.
+    raiz.style.cssText = "flex:1 1 auto;min-height:0;overflow-y:auto;align-self:stretch;width:100%";
     hostEl.insertBefore(raiz, fr);
     S.aberto = true; ligar(); mostrarClassica(false); desenhar();
     carregadoDesde = periodo().ini; carregar(false);
