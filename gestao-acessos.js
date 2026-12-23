@@ -1,6 +1,6 @@
-/* Gestão de acessos Zeev · v0.6 · Automação de Processos Vitru
+/* Gestão de acessos Zeev · v0.7 · Automação de Processos Vitru
    Arquivo para o GitHub Pages, chamado pelo Código customizado da Zeev:
-     <script src="https://agentelabsvitru-lang.github.io/login_zeev_vd_hml/gestao-acessos.js?v=1" defer></script>
+     <script src="https://agentelabsvitru-lang.github.io/login_zeev_vd_hml/gestao-acessos.js?v=2" defer></script>
    Como abrir:
      - Menu Acesso > "Gestão de acessos" (o item só aparece para o grupo Administradores e para superadministrador);
      - ou pelo endereço, em qualquer tela da Zeev: .../my/services#acessos
@@ -375,7 +375,7 @@
     if (p === "super") abas.push(["auditoria", "Auditoria", logs().length]);
     var perfil = p === "super" ? "Superadministrador" : p === "admin" ? "Grupo " + GRUPO_ADMIN : "Sem acesso";
     return '<header class="vc-hero"><div class="vc-deco"><img src="' + AST + '" alt=""></div><div class="vc-in">' +
-      '<div class="vc-top"><div class="vc-marca"><img src="' + AST + '" alt="Vitru" width="38" height="38"><div><div class="vc-ey" style="color:#F7C744">Automação de Processos Vitru</div><h1>Gestão de acessos Zeev</h1></div></div>' +
+      '<div class="vc-top"><div class="vc-marca"><button class="vc-voltar" data-a="voltar" aria-label="Voltar à tela anterior" title="Voltar à tela anterior"><span aria-hidden="true">←</span> Voltar</button><img src="' + AST + '" alt="Vitru" width="38" height="38"><div><div class="vc-ey" style="color:#F7C744">Automação de Processos Vitru</div><h1>Gestão de acessos Zeev</h1></div></div>' +
       '<div class="vc-chips"><span class="vc-chip" style="background:' + (HML ? "#F7C744;color:#211A38" : "#e0605b;color:#fff") + '">● ' + AMB + '</span><span class="vc-chip vc-escuro">🔒 ' + esc(perfil) + (S.eu ? " · " + esc(S.eu.name) : "") + '</span>' +
       (PODE_GRAVAR ? "" : '<span class="vc-chip vc-escuro">Só consulta neste ambiente</span>') + '<button class="vc-x" data-a="fechar" aria-label="Fechar">✕</button></div></div>' +
       (p && p !== "nenhum" && !S.carregando ? '<div class="vc-top" style="margin-top:16px"><nav class="vc-abas">' + abas.map(function (a) { return '<button data-aba="' + a[0] + '" class="' + (S.aba === a[0] ? "on" : "") + '">' + a[1] + (a[2] != null ? ' <span>' + a[2] + "</span>" : "") + "</button>"; }).join("") + "</nav>" +
@@ -542,7 +542,7 @@
         return addPend([{ op: "rem", u: uu, p: pp, t: tt }]);
       }
       var a = d.a;
-      if (a === "fechar") fechar();
+      if (a === "fechar" || a === "voltar") fechar();
       else if (a === "limpar-multi") { S.multi = []; desenhar(); }
       else if (a === "outra") {
         var pid = idPorNome(S.pos, S.outraF), tid = idPorNome(S.times, S.outraT), alv = S.multi.length ? S.multi : [S.sel];
@@ -611,6 +611,7 @@
       R + " .vc-chips{display:flex;flex-wrap:wrap;gap:8px;align-items:center}",
       R + " .vc-chip{display:inline-flex;align-items:center;gap:6px;border-radius:999px;padding:3px 10px;font-size:12px;font-weight:600;white-space:nowrap;text-transform:none;letter-spacing:0}",
       R + " .vc-escuro{background:rgba(255,255,255,.1);color:#d9d5e8}",
+      R + " .vc-voltar{display:inline-flex;align-items:center;gap:6px;height:34px;border-radius:999px;border:1px solid rgba(255,255,255,.25);background:transparent;color:#fff;padding:0 14px 0 10px;font:600 13px Inter,sans-serif;cursor:pointer;margin-right:6px}.vc-voltar span{font-size:17px;line-height:1}.vc-voltar:hover,.vc-voltar:focus-visible{background:#F7C744;border-color:#F7C744;color:#211A38;outline:none}",
       R + " .vc-x{width:34px;height:34px;border-radius:50%;border:1px solid rgba(255,255,255,.25);background:transparent;color:#fff;cursor:pointer}",
       R + " .vc-abas{display:flex;gap:6px;flex-wrap:wrap}.vc-abas button{height:38px;border-radius:999px;padding:0 16px;border:1px solid rgba(255,255,255,.22);background:transparent;color:#fff;font:600 14px Inter,sans-serif;cursor:pointer}.vc-abas button.on{background:#F7C744;border-color:#F7C744;color:#211A38}.vc-abas span{opacity:.7;font-weight:500}",
       R + " .vc-pill{height:34px;border-radius:999px;border:1px solid rgba(255,255,255,.25);background:transparent;color:#fff;padding:0 14px;font:600 13px Inter,sans-serif;cursor:pointer}.vc-pill.br{background:#fff;color:#211A38;border-color:#fff}",
@@ -646,7 +647,7 @@
   }
 
   function abrir() {
-    if (location.hash !== ROTA) history.replaceState(null, "", location.pathname + location.search + ROTA);
+    if (location.hash !== ROTA) { history.pushState({ vcAcessos: 1 }, "", location.pathname + location.search + ROTA); empurrou = true; }
     estilos();
     if (!raiz) {
       raiz = document.createElement("div"); raiz.id = "vitru-acessos"; raiz.setAttribute("role", "dialog"); raiz.setAttribute("aria-label", "Gestão de acessos Zeev");
@@ -656,11 +657,17 @@
     } else { raiz.style.display = ""; desenhar(); }
     document.documentElement.style.overflow = "hidden";
   }
+  var empurrou = false;   // true quando a tela pôs o #acessos no histórico (o "Voltar" do navegador também fecha)
+  function confirmaSaida() { return !S.pend.length || confirm("Há " + plural(S.pend.length, "alteração pendente", "alterações pendentes") + " que não foram gravadas. Sair mesmo assim? (elas continuam aqui se você abrir de novo)"); }
+  function esconder() { if (raiz) raiz.style.display = "none"; document.documentElement.style.overflow = ""; S.menu = null; }
+  function aberta() { return raiz && raiz.style.display !== "none"; }
   function fechar() {
-    if (S.pend.length && !confirm("Há " + plural(S.pend.length, "alteração pendente", "alterações pendentes") + " que não foram gravadas. Fechar mesmo assim? (elas continuam aqui se você abrir de novo)")) return;
-    if (raiz) raiz.style.display = "none";
-    document.documentElement.style.overflow = "";
-    if (location.hash === ROTA) history.replaceState(null, "", location.pathname + location.search);
+    if (!confirmaSaida()) return;
+    esconder();
+    if (location.hash === ROTA) {
+      if (empurrou) { empurrou = false; S.saindo = true; history.back(); }   // volta para a tela de onde veio
+      else history.replaceState(null, "", location.pathname + location.search);
+    }
   }
   // ---------------- entrada pela Zeev ----------------
   // Perfil guardado por 30 min na sessão do navegador, para não consultar a API a cada página.
@@ -700,8 +707,15 @@
     if (itemMenu()) return;
     var n = 0, t = setInterval(function () { if (itemMenu() || ++n > 40) clearInterval(t); }, 500); // a Zeev desenha o menu depois
   }
-  window.VitruAcessos = { abrir: abrir, fechar: fechar, estado: S, versao: "0.6" };
-  window.addEventListener("hashchange", function () { if (location.hash === ROTA) abrir(); });
+  window.VitruAcessos = { abrir: abrir, fechar: fechar, estado: S, versao: "0.7" };
+  window.addEventListener("hashchange", function () {
+    if (location.hash === ROTA) return abrir();
+    if (S.saindo) { S.saindo = false; return; }
+    if (aberta()) {                                  // "Voltar" do navegador com a tela aberta
+      if (!confirmaSaida()) { history.pushState({ vcAcessos: 1 }, "", location.pathname + location.search + ROTA); empurrou = true; return; }
+      empurrou = false; esconder();
+    }
+  });
   if (location.hash === ROTA) abrir();
   perfilRapido().then(function (p) { if (p !== "nenhum") vigiarMenu(); }).catch(function () {});
 })();
