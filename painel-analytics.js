@@ -1,4 +1,4 @@
-// Painel de analytics de processos no Zeev (v0.19 - teste em homologação)
+// Painel de analytics de processos no Zeev (v0.20 - teste em homologação)
 // Automação de Processos Vitru
 // Abre em qualquer tela do Zeev pelo endereço com #analytics, por exemplo:
 //   https://hmlvitru.zeev.it/my/services#analytics
@@ -8,11 +8,15 @@
 //   https://hmlvitru.zeev.it/my/services#analytics=106&admin
 //   (o modo admin só organiza a tela; não é controle de acesso)
 // Carregar no Código customizado:
-//   <script src="https://agentelabsvitru-lang.github.io/login_zeev_vd_hml/painel-analytics.js?v=19" defer></script>
+//   <script src="https://agentelabsvitru-lang.github.io/login_zeev_vd_hml/painel-analytics.js?v=20" defer></script>
 //
 // SEGURANÇA: este arquivo é público (GitHub Pages). Nunca coloque token aqui.
 // Nesta versão de teste, a API é chamada com a sessão de quem está logado,
 // então cada pessoa vê só o que o Zeev já permite que ela veja.
+//
+// O QUE MUDOU NA v0.20
+// - Botão "← Voltar" no topo: volta para a tela da Zeev de onde a pessoa veio. O "Voltar" do navegador
+//   também fecha o painel quando ele foi aberto na mesma página. Sem tela anterior (aba nova), só fecha o painel.
 //
 // O QUE MUDOU NA v0.19
 // - Sem aplicativos duplicados no seletor: a lista de permissões traz o aplicativo e também os serviços do catálogo
@@ -134,7 +138,7 @@
 
   // ======================= CONFIGURAÇÃO =======================
   var CFG = {
-    versao: "0.19-teste",
+    versao: "0.20-teste",
     gatilho: "#analytics",
     // Processos que já aparecem no seletor. Outros podem ser abertos pelo campo "Código"
     // ou pelo endereço #analytics=CODIGO, e ficam guardados neste navegador.
@@ -2016,6 +2020,7 @@
       R + " .vx-menu button.vx-op:hover{background:var(--lv)}",
       R + " .vx-menu button.vx-op.on{background:var(--ambg)}",
       R + " .vx-pills{display:flex;flex-wrap:wrap;gap:8px;align-items:center}",
+      R + " .vx-voltar{display:inline-flex;align-items:center;gap:6px;flex:none;height:34px;border-radius:999px;border:1px solid rgba(255,255,255,.25);background:transparent;color:#fff;padding:0 14px 0 10px;font:600 13px Inter,Segoe UI,sans-serif;cursor:pointer;margin-right:4px}.vx-voltar span{font-size:17px;line-height:1}.vx-voltar:hover,.vx-voltar:focus-visible{background:#F7C744;border-color:#F7C744;color:#211A38;outline:none}",
       R + " .vx-pill{height:36px;border-radius:999px;border:1px solid rgba(255,255,255,.22);background:transparent;color:#fff;padding:0 15px;font:600 13px Inter,Segoe UI,sans-serif;cursor:pointer}",
       R + " .vx-pill.on,.vx-hero select.on{background:var(--am)!important;color:var(--nv)!important;border-color:var(--am)!important}",
       R + " .vx-pill.br{background:#fff;color:var(--nv);border-color:#fff}",
@@ -2476,7 +2481,7 @@
     var status = '<div class="vx-status"><span class="va-tag">Teste · v' + CFG.versao + (ehAdmin() ? " · admin" : "") + "</span>" +
       (S.consultadoEm ? "<span>Dados consultados em " + fmtDataHora(S.consultadoEm) + "</span><span>" + fmtInt(S.sol.length) + " solicitações desde " + fmtData(S.janelaDe) + "</span>" : "") +
       '<button class="vx-pill" data-acao="recarregar" style="height:28px;font-size:12px">Atualizar</button></div>';
-    return '<header class="vx-hero"><div class="vx-deco" aria-hidden="true"><img class="vx-ast" src="' + CFG.asterisco + '" alt=""></div><div class="vx-in"><div class="vx-top"><div class="vx-marca"><img src="' + CFG.asterisco + '" alt="Vitru" width="40" height="40" style="object-fit:contain;flex:none"><div class="vx-proc"><div class="vx-eyebrow">Analytics de processos</div>' +
+    return '<header class="vx-hero"><div class="vx-deco" aria-hidden="true"><img class="vx-ast" src="' + CFG.asterisco + '" alt=""></div><div class="vx-in"><div class="vx-top"><div class="vx-marca"><button type="button" class="vx-voltar" data-acao="voltar" aria-label="Voltar à tela anterior" title="Voltar à tela anterior"><span aria-hidden="true">←</span> Voltar</button><img src="' + CFG.asterisco + '" alt="Vitru" width="40" height="40" style="object-fit:contain;flex:none"><div class="vx-proc"><div class="vx-eyebrow">Analytics de processos</div>' +
       '<button type="button" class="vx-proc-bt" data-acao="proc-menu" aria-expanded="' + !!S.procAberto + '" aria-haspopup="listbox"><span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">' + esc(S.semProc ? "Escolha o processo" : proc.nome) + "</span><i>▾</i></button>" + menu + "</div></div>" +
       '<div class="vx-pills">' + chips + '<button class="vx-pill" data-acao="excel" title="Indicadores, etapas, analistas e assuntos já calculados">Excel resumo</button><button class="vx-pill" data-acao="excel-analitico" title="Uma linha por solicitação, com todos os campos do formulário">Excel analítico</button><button class="vx-pill br" data-acao="pdf">Relatório em PDF</button><button class="vx-pill" data-acao="fechar" aria-label="Fechar painel">✕</button></div></div>' +
       (c ? '<div class="vx-diag"><div style="flex:1 1 520px;min-width:0"><div style="font-size:13px;color:#c9c4dc">Diagnóstico · ' + esc(rotuloPeriodo()) + (temFiltros() ? " · " + esc(textoFiltros()) : "") + "</div><h1>" + diagnostico(c) + '</h1></div><div class="vx-sinais">' + sinais + "</div></div>" : "") + status + "</div></header>";
@@ -2781,6 +2786,7 @@
         avisar("Consulta salva neste navegador."); return;
       }
       if (a === "fechar") fechar();
+      else if (a === "voltar") voltar();
       else if (a === "excel") exportarExcel();
       else if (a === "pdf") exportarRelatorio();
       else if (a === "excel-analitico") exportarAnalitico();
@@ -2920,9 +2926,21 @@
     document.documentElement.style.overflow = "";
     if (location.hash.indexOf(CFG.gatilho) === 0) history.replaceState(null, "", location.pathname + location.search);
   }
+  // Volta para a tela anterior do navegador; sem histórico (aba nova), só fecha o painel.
+  function voltar() {
+    var antes = location.href;
+    if (history.length > 1) {
+      history.back();
+      setTimeout(function () { if (location.href === antes) fechar(); }, 500);
+    } else fechar();
+  }
   function verificar() {
     var h = location.hash;
-    if (h.indexOf(CFG.gatilho) !== 0) return;
+    if (h.indexOf(CFG.gatilho) !== 0) {
+      // saiu do #analytics na mesma página (ex.: "Voltar" do navegador): esconde o painel
+      if (raiz && raiz.style.display !== "none") { raiz.style.display = "none"; document.documentElement.style.overflow = ""; S.procAberto = false; }
+      return;
+    }
     var cod = parseInt(h.slice(CFG.gatilho.length + 1), 10);
     if (cod) {
       S.codigoPedido = cod;
